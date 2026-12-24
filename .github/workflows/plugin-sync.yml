@@ -33,7 +33,9 @@ jobs:
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           repository: QuantumNous/new-api-plugins
-          ref: main
+          # Match the plugin API and built-ins embedded by the v2026.12.23 host.
+          # Keep the full source/index checks reproducible for this release.
+          ref: c1d85d1c2df0ee4fa5d53495254bd38e222bfd74
           path: new-api-plugins
           persist-credentials: false
       - name: Set up Go
