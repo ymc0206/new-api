@@ -287,9 +287,9 @@ test('changing personal appearance preserves the original gateway layout and API
 
 test.each([
   ['cobalt', 'Get Started', '/sign-up'],
-  ['papaya', 'Start creating', '#home-image-services'],
+  ['papaya', 'Start creating', 'https://image.xingsuanzc.top'],
   ['orbit', 'Explore models', '/pricing'],
-  ['studio', 'Start creating', '#home-image-services'],
+  ['studio', 'Start creating', 'https://image.xingsuanzc.top'],
   ['atlas', 'Get Started', '/sign-up'],
 ] as const)(
   '%s shows gateway messaging and both personal and business entry points',
@@ -381,7 +381,7 @@ test('a configured gateway keeps the selected template under Cloud Peaks and rej
     screen.getByRole('link', { name: 'Explore image models' })
   ).toHaveAttribute('href', '/pricing?endpointType=image-generation')
   for (const link of screen.getAllByRole('link', { name: 'Media workspace' })) {
-    expect(link).toHaveAttribute('href', '#home-image-services')
+    expect(link).toHaveAttribute('href', 'https://image.xingsuanzc.top')
   }
   view.unmount()
   view.client.clear()
@@ -413,8 +413,11 @@ test('visitors see the enterprise homepage with working start, model, and config
   const workspace = main.getByRole('region', { name: 'Media workspace' })
   expect(hero.getByRole('link', { name: 'Media workspace' })).toHaveAttribute(
     'href',
-    `#${workspace.id}`
+    'https://image.xingsuanzc.top'
   )
+  expect(
+    within(workspace).getByRole('link', { name: 'Explore image models' })
+  ).toHaveAttribute('href', '/pricing?endpointType=image-generation')
   for (const role of ['banner', 'contentinfo']) {
     const nav = within(screen.getByRole(role))
     expect(nav.getByRole('link', { name: 'Site status' })).toHaveAttribute(
@@ -430,8 +433,8 @@ test('visitors see the enterprise homepage with working start, model, and config
     'AI image creation'
   )
   expect(
-    within(workspace).getByRole('link', { name: 'Explore image models' })
-  ).toHaveAttribute('href', '/pricing?endpointType=image-generation')
+    within(workspace).getByRole('link', { name: 'Start creating' })
+  ).toHaveAttribute('href', 'https://image.xingsuanzc.top')
   expect(main.getByRole('img', { name: 'Alpine lake' })).toHaveAttribute(
     'src',
     '/images/home/lake.webp'
@@ -762,9 +765,9 @@ test('visitors can expand API examples and use the configured footer navigation'
   )
   const footer = within(screen.getByRole('contentinfo'))
   const mediaLink = footer.getByRole('link', { name: 'Media workspace' })
-  const workspace = screen.getByRole('region', { name: 'Media workspace' })
-  expect(mediaLink).toHaveAttribute('href', `#${workspace.id}`)
-  expect(mediaLink).not.toHaveAttribute('target')
+  expect(mediaLink).toHaveAttribute('href', 'https://image.xingsuanzc.top')
+  expect(mediaLink).toHaveAttribute('target', '_blank')
+  expect(mediaLink).toHaveAttribute('rel', 'noopener noreferrer')
   expect(footer.getByRole('link', { name: 'Model Square' })).toHaveAttribute(
     'href',
     '/pricing'

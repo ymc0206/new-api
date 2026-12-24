@@ -44,7 +44,7 @@ type SystemTask struct {
 	ActiveKey *string          `json:"active_key,omitempty" gorm:"type:varchar(64);uniqueIndex"`
 	Payload   string           `json:"payload" gorm:"type:text"`
 	State     string           `json:"state" gorm:"type:text"`
-	Result    string           `json:"result" gorm:"type:text"`
+	Result    LongText         `json:"result"`
 	Error     string           `json:"error" gorm:"type:text"`
 	LockedBy  string           `json:"locked_by" gorm:"type:varchar(128);index"`
 	CreatedAt int64            `json:"created_at" gorm:"bigint;index"`
@@ -576,17 +576,27 @@ func FinishSystemTask(taskID string, lockedBy string, status SystemTaskStatus, r
 	if err != nil {
 		return err
 	}
+	return finishSystemTask(taskID, lockedBy, status, &resultText, errorMessage)
+}
+
+// FailSystemTaskPreservingResult ends a local failure without discarding work
+// that was already saved or resubmitting completed upstream requests.
+func FailSystemTaskPreservingResult(taskID, lockedBy, errorMessage string) error {
+	return finishSystemTask(taskID, lockedBy, SystemTaskStatusFailed, nil, errorMessage)
+}
+
+func finishSystemTask(taskID, lockedBy string, status SystemTaskStatus, resultText *string, errorMessage string) error {
 	now := common.GetTimestamp()
+	updates := map[string]any{
+		"status": status, "active_key": nil, "error": errorMessage, "updated_at": now,
+	}
+	if resultText != nil {
+		updates["result"] = *resultText
+	}
 	result := DB.Model(&SystemTask{}).
 		Where("task_id = ? AND status = ? AND locked_by = ?", taskID, SystemTaskStatusRunning, lockedBy).
 		Where("EXISTS (SELECT 1 FROM system_task_locks WHERE system_task_locks.task_id = system_tasks.task_id AND system_task_locks.locked_by = ? AND system_task_locks.locked_until >= ?)", lockedBy, now).
-		Updates(map[string]any{
-			"status":     status,
-			"active_key": nil,
-			"result":     resultText,
-			"error":      errorMessage,
-			"updated_at": now,
-		})
+		Updates(updates)
 	if result.Error != nil {
 		return result.Error
 	}
@@ -613,7 +623,7 @@ func (task *SystemTask) ToResponse() SystemTaskResponse {
 		ActiveKey: task.ActiveKey,
 		Payload:   decodeSystemTaskJSONValue(task.Payload),
 		State:     decodeSystemTaskJSONValue(common.PublicErrorFieldsJSON(task.State)),
-		Result:    decodeSystemTaskJSONValue(common.PublicErrorFieldsJSON(task.Result)),
+		Result:    decodeSystemTaskJSONValue(common.PublicErrorFieldsJSON(string(task.Result))),
 		Error:     common.PublicErrorText(task.Error),
 		LockedBy:  task.LockedBy,
 		CreatedAt: task.CreatedAt,

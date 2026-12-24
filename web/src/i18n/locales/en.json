@@ -4233,6 +4233,7 @@
     "Intelligence test output exceeded 128 KiB": "Intelligence test output exceeded 128 KiB",
     "Intelligence test queued": "Intelligence test queued",
     "Intelligence test request failed": "Intelligence test request failed",
+    "Failed to save intelligence test results": "Failed to save intelligence test results",
     "Intelligence test returned no output": "Intelligence test returned no output",
     "Intelligence test source": "Intelligence test source",
     "Intelligence test was cancelled": "Intelligence test was cancelled",

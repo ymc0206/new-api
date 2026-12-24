@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -53,6 +54,48 @@ func useSystemTaskMatrixDB(t *testing.T, dialect string) *gorm.DB {
 	require.NoError(t, db.Raw(versionQuery).Scan(&version).Error)
 	t.Logf("database version: %s", version)
 	return db
+}
+
+func TestSystemTaskLargeResultDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		for _, legacy := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/legacy=%v", dialect, legacy), func(t *testing.T) {
+				db := useSystemTaskMatrixDB(t, dialect)
+				legacyResult := strings.Repeat("x", 60_000)
+				if legacy {
+					require.NoError(t, db.Migrator().DropTable(&SystemTask{}))
+					table := db.Table(db.NamingStrategy.TableName("SystemTask"))
+					require.NoError(t, table.AutoMigrate(&struct {
+						ID     int64  `gorm:"primaryKey"`
+						TaskID string `gorm:"type:varchar(64);uniqueIndex"`
+						Result string `gorm:"type:text"`
+					}{}))
+					require.NoError(t, table.Create(map[string]any{"task_id": "large-result", "result": legacyResult}).Error)
+					// Pending tasks can have NULL results in the released schema.
+					require.NoError(t, table.Create(map[string]any{"task_id": "null-result", "result": nil}).Error)
+				} else {
+					require.NoError(t, db.Create(&SystemTask{TaskID: "large-result", Result: LongText(legacyResult)}).Error)
+				}
+				require.NoError(t, db.AutoMigrate(&SystemTask{}))
+				var task SystemTask
+				require.NoError(t, db.Where("task_id = ?", "large-result").First(&task).Error)
+				assert.Equal(t, legacyResult, string(task.Result))
+				largeResult := `{"channels":[{"html":"` + strings.Repeat("<p>first</p>", 5_000) + `"},{"html":"` + strings.Repeat("<p>second</p>", 5_000) + `"}]}`
+				require.Greater(t, len(largeResult), 65_535)
+				require.NoError(t, db.Model(&SystemTask{}).Where("task_id = ?", task.TaskID).Update("result", largeResult).Error)
+				// Restart after the large write must never shrink the column again.
+				require.NoError(t, db.AutoMigrate(&SystemTask{}))
+				require.NoError(t, db.AutoMigrate(&SystemTask{}))
+				require.NoError(t, db.Where("task_id = ?", task.TaskID).First(&task).Error)
+				assert.Equal(t, largeResult, string(task.Result))
+				if legacy {
+					var count int64
+					require.NoError(t, db.Model(&SystemTask{}).Where("task_id = ? AND result IS NULL", "null-result").Count(&count).Error)
+					assert.EqualValues(t, 1, count)
+				}
+			})
+		}
+	}
 }
 
 func TestSystemTaskHistoryDatabaseMatrix(t *testing.T) {
@@ -476,6 +519,7 @@ func TestSystemTaskUpdatesRequireCurrentLock(t *testing.T) {
 
 	assert.ErrorIs(t, UpdateSystemTaskState(task.TaskID, runnerID, testSystemTaskState{Progress: 10}), ErrSystemTaskLockLost)
 	assert.ErrorIs(t, FinishSystemTask(task.TaskID, runnerID, SystemTaskStatusSucceeded, nil, ""), ErrSystemTaskLockLost)
+	assert.ErrorIs(t, FailSystemTaskPreservingResult(task.TaskID, runnerID, "storage failed"), ErrSystemTaskLockLost)
 }
 
 func TestSystemTaskUpdatesRequireUnexpiredLock(t *testing.T) {
@@ -495,6 +539,7 @@ func TestSystemTaskUpdatesRequireUnexpiredLock(t *testing.T) {
 
 	assert.ErrorIs(t, UpdateSystemTaskState(task.TaskID, runnerID, testSystemTaskState{Progress: 10}), ErrSystemTaskLockLost)
 	assert.ErrorIs(t, FinishSystemTask(task.TaskID, runnerID, SystemTaskStatusSucceeded, nil, ""), ErrSystemTaskLockLost)
+	assert.ErrorIs(t, FailSystemTaskPreservingResult(task.TaskID, runnerID, "storage failed"), ErrSystemTaskLockLost)
 
 	reloaded, err := GetSystemTaskByTaskID(task.TaskID)
 	require.NoError(t, err)

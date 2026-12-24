@@ -115,7 +115,7 @@ func RequeueIntelligenceTest(task *SystemTask, payload, state, result any) (bool
 	if update.Error != nil || update.RowsAffected == 0 {
 		return false, update.Error
 	}
-	task.Payload, task.State, task.Result = payloadText, stateText, resultText
+	task.Payload, task.State, task.Result = payloadText, stateText, LongText(resultText)
 	task.Status, task.Error, task.LockedBy, task.ActiveKey, task.UpdatedAt = SystemTaskStatusPending, "", "", nil, now
 	return true, nil
 }

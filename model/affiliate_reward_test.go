@@ -142,7 +142,7 @@ func TestAffiliateAccountingDatabase(t *testing.T) {
 			}
 			require.NoError(t, db.Raw(query).Scan(&version).Error)
 			t.Logf("%s %s", dialect, version)
-			models := []any{&AffiliateReward{}, &PendingAffiliateUsageReward{}, &BillingTransaction{}, &TopUp{}, &User{}, &Log{}, &Option{}, &SystemTask{}, &Task{}, &Midjourney{}}
+			models := []any{&AffiliateReward{}, &PendingAffiliateUsageReward{}, &BillingTransaction{}, &TopUp{}, &Redemption{}, &User{}, &Log{}, &Option{}, &SystemTask{}, &Task{}, &Midjourney{}}
 			require.NoError(t, db.Migrator().DropTable(models...))
 			require.NoError(t, db.AutoMigrate(models...))
 			t.Cleanup(func() { assert.NoError(t, db.Migrator().DropTable(models...)) })

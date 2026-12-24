@@ -26,7 +26,7 @@ import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ENDPOINT_TYPES } from '@/features/pricing/constants'
 
-import { MEDIA_WORKSPACE_ID } from '../../constants'
+import { MEDIA_WORKSPACE_ID, MEDIA_WORKSPACE_URL } from '../../constants'
 import { HeroTerminalDemo } from '../hero-terminal-demo'
 
 export function Features(props: { mediaWorkspaceUrl?: string }) {
@@ -106,6 +106,22 @@ export function Features(props: { mediaWorkspaceUrl?: string }) {
               <Aperture className='text-primary' aria-hidden='true' />
               {t('Media workspace')}
             </h2>
+            {!props.mediaWorkspaceUrl && (
+              <Button
+                role='link'
+                variant='outline'
+                render={
+                  <a
+                    href={MEDIA_WORKSPACE_URL}
+                    target='_blank'
+                    rel='noopener noreferrer'
+                  />
+                }
+              >
+                {t('Start creating')}
+                <ArrowUpRight aria-hidden='true' />
+              </Button>
+            )}
             <Button
               role='link'
               variant='link'

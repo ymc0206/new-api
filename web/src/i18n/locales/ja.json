@@ -4233,6 +4233,7 @@
     "Intelligence test output exceeded 128 KiB": "知能テストの出力が128 KiBを超えました",
     "Intelligence test queued": "知能テストをキューに追加しました",
     "Intelligence test request failed": "知能テストのリクエストに失敗しました",
+    "Failed to save intelligence test results": "知能テスト結果の保存に失敗しました",
     "Intelligence test returned no output": "知能テストから出力が返されませんでした",
     "Intelligence test source": "知能テストの接続先",
     "Intelligence test was cancelled": "知能テストはキャンセルされました",

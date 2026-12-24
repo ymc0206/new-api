@@ -2,14 +2,17 @@ package claude
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -330,4 +333,94 @@ func TestConvertGeminiRequestThinkingConfigUsesReasoningIntent(t *testing.T) {
 func TestConvertGeminiRequestNilRequest(t *testing.T) {
 	_, err := (&Adaptor{}).ConvertGeminiRequest(nil, geminiToClaudeInfo(), nil)
 	require.Error(t, err)
+}
+func TestClaudeCodeHeaderProfileOutboundRequest(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	service.InitHttpClient()
+	for _, tc := range []struct {
+		name, enabled, userAgent, path string
+		overrides                      map[string]any
+	}{
+		{name: "native_without_client_headers", enabled: "true", path: "/v1/messages"},
+		{name: "chat_client", enabled: "true", userAgent: "python-sdk/test", path: "/v1/chat/completions"},
+		{name: "desktop_client", enabled: "true", userAgent: "Claude-Desktop/test", path: "/v1/messages"},
+		{name: "cli_client", enabled: "true", userAgent: "claude-cli/2.1.161 (external, cli)", path: "/v1/messages"},
+		{name: "disabled", enabled: "false", path: "/v1/messages"},
+		{name: "manual_override", enabled: "true", path: "/v1/messages", overrides: map[string]any{
+			"User-Agent": "operator-selected-client", "X-App": "operator-app", "Anthropic-Beta": "operator-beta",
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("CLAUDE_CODE_HEADERS_ENABLED", tc.enabled)
+			type observedRequest struct {
+				headers          http.Header
+				path, beta, body string
+				err              error
+			}
+			observed := make(chan observedRequest, 1)
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				observed <- observedRequest{r.Header.Clone(), r.URL.Path, r.URL.Query().Get("beta"), string(body), err}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"ok":true}`)
+			}))
+			defer upstream.Close()
+			const body = `{"model":"claude-test","system":"keep operator system unchanged","messages":[{"role":"user","content":"hello"}],"stream":true}`
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx.Request = httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(body))
+			ctx.Request.Header.Set("Content-Type", "application/json")
+			ctx.Request.Header.Set("User-Agent", tc.userAgent)
+			ctx.Request.Header.Set("Anthropic-Beta", "client-capability,claude-code-20250219,client-capability")
+			ctx.Request.Header.Set("Authorization", "Bearer customer-secret")
+			ctx.Request.Header.Set("X-Api-Key", "customer-key")
+			ctx.Request.Header.Set("Cookie", "private-session")
+			info := &relaycommon.RelayInfo{IsStream: true, OriginModelName: "claude-test", ChannelMeta: &relaycommon.ChannelMeta{
+				ChannelBaseUrl: upstream.URL, ApiKey: "upstream-key", HeadersOverride: tc.overrides,
+			}}
+			response, err := (&Adaptor{}).DoRequest(ctx, info, strings.NewReader(body))
+			require.NoError(t, err)
+			httpResponse, ok := response.(*http.Response)
+			require.True(t, ok)
+			require.NoError(t, httpResponse.Body.Close())
+			actual := <-observed
+			require.NoError(t, actual.err)
+			assert.Equal(t, "/v1/messages", actual.path)
+			assert.Equal(t, body, actual.body)
+			assert.Equal(t, "upstream-key", actual.headers.Get("X-Api-Key"))
+			assert.Empty(t, actual.headers.Get("Authorization"))
+			assert.Empty(t, actual.headers.Get("Cookie"))
+			assert.Equal(t, "text/event-stream", actual.headers.Get("Accept"))
+			assert.Equal(t, "2023-06-01", actual.headers.Get("Anthropic-Version"))
+			if tc.enabled == "false" {
+				assert.Empty(t, actual.beta)
+				assert.Empty(t, actual.headers.Get("X-App"))
+				assert.Empty(t, actual.headers.Get("X-Stainless-Runtime"))
+				assert.Equal(t, ctx.Request.Header.Get("Anthropic-Beta"), actual.headers.Get("Anthropic-Beta"))
+				return
+			}
+			assert.Equal(t, "true", actual.beta)
+			assert.Equal(t, "node", actual.headers.Get("X-Stainless-Runtime"))
+			if tc.overrides != nil {
+				assert.Equal(t, "operator-selected-client", actual.headers.Get("User-Agent"))
+				assert.Equal(t, "operator-app", actual.headers.Get("X-App"))
+				assert.Equal(t, "operator-beta", actual.headers.Get("Anthropic-Beta"))
+				return
+			}
+			assert.Equal(t, "claude-cli/2.1.239 (external, cli)", actual.headers.Get("User-Agent"))
+			assert.Equal(t, "cli", actual.headers.Get("X-App"))
+			assert.ElementsMatch(t, []string{"client-capability", "claude-code-20250219", "oauth-2025-04-20", "interleaved-thinking-2025-05-14", "fine-grained-tool-streaming-2025-05-14"}, strings.Split(actual.headers.Get("Anthropic-Beta"), ","))
+		})
+	}
+}
+
+func TestClaudeCodeProfileDoesNotChangeSharedProviderHeaders(t *testing.T) {
+	t.Setenv("CLAUDE_CODE_HEADERS_ENABLED", "true")
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	ctx.Request.Header.Set("Anthropic-Beta", "provider-feature")
+	headers := http.Header{}
+	CommonClaudeHeadersOperation(ctx, &headers, &relaycommon.RelayInfo{})
+	assert.Empty(t, headers.Get("User-Agent"))
+	assert.Empty(t, headers.Get("X-App"))
+	assert.Equal(t, "provider-feature", headers.Get("Anthropic-Beta"))
 }

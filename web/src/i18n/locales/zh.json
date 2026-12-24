@@ -4233,6 +4233,7 @@
     "Intelligence test output exceeded 128 KiB": "智商检测输出超过 128 KiB",
     "Intelligence test queued": "智商检测已加入队列",
     "Intelligence test request failed": "智商检测请求失败",
+    "Failed to save intelligence test results": "智商检测结果保存失败",
     "Intelligence test returned no output": "智商检测未返回内容",
     "Intelligence test source": "智商检测来源",
     "Intelligence test was cancelled": "智商检测已取消",

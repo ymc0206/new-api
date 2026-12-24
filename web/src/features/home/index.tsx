@@ -39,7 +39,7 @@ import { CTA, Features, Hero, HowItWorks, Stats } from './components'
 import { attachHomeMotion } from './components/home-motion'
 import { TemplatePicker } from './components/template-picker'
 import {
-  MEDIA_WORKSPACE_ID,
+  MEDIA_WORKSPACE_URL,
   isHomeTemplate,
   isSiteTheme,
   type HomeTemplate,
@@ -209,7 +209,7 @@ export function Home() {
                 { text: t('Model Square'), href: '/pricing' },
                 {
                   text: t('Media workspace'),
-                  href: mediaWorkspaceUrl ?? `#${MEDIA_WORKSPACE_ID}`,
+                  href: mediaWorkspaceUrl ?? MEDIA_WORKSPACE_URL,
                 },
               ],
             },

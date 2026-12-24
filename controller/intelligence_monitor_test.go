@@ -411,19 +411,55 @@ func TestIntelligenceMonitorDatabase(t *testing.T) {
 
 	finished, err := model.GetSystemTaskByTaskID(task.TaskID)
 	require.NoError(t, err)
-	require.Equal(t, model.SystemTaskStatusSucceeded, finished.Status, finished.Error+finished.Result)
+	require.Equal(t, model.SystemTaskStatusSucceeded, finished.Status, finished.Error+string(finished.Result))
 	assert.EqualValues(t, 4, streamRequests.Load())
 	assert.EqualValues(t, 2, highEffortRequests.Load())
-	assert.Equal(t, output, gjson.Get(finished.Result, "channels.0.html").String())
-	assert.Equal(t, "Pelican", gjson.Get(finished.Result, "channels.0.question_name").String())
-	assert.Len(t, gjson.Get(finished.Result, "channels").Array(), 2)
-	firstRequestID := gjson.Get(finished.Result, "channels.0.request_id").String()
-	secondRequestID := gjson.Get(finished.Result, "channels.1.request_id").String()
+	assert.Equal(t, output, gjson.Get(string(finished.Result), "channels.0.html").String())
+	assert.Equal(t, "Pelican", gjson.Get(string(finished.Result), "channels.0.question_name").String())
+	assert.Len(t, gjson.Get(string(finished.Result), "channels").Array(), 2)
+	firstRequestID := gjson.Get(string(finished.Result), "channels.0.request_id").String()
+	secondRequestID := gjson.Get(string(finished.Result), "channels.1.request_id").String()
 	require.NotEmpty(t, firstRequestID)
 	require.NotEmpty(t, secondRequestID)
 	assert.NotEqual(t, firstRequestID, secondRequestID)
-	assert.Equal(t, "vip", gjson.Get(finished.Result, "channels.0.group").String())
-	assert.Equal(t, "default", gjson.Get(finished.Result, "channels.1.group").String())
+	assert.Equal(t, "vip", gjson.Get(string(finished.Result), "channels.0.group").String())
+	assert.Equal(t, "default", gjson.Get(string(finished.Result), "channels.1.group").String())
+	for _, phase := range []string{"partial", "final"} {
+		t.Run("local storage failure/"+phase, func(t *testing.T) {
+			single := config.ForGroup(config.Groups[1], "gpt-4o-mini")
+			queued, err := model.CreateSystemTask(intelligenceTaskType, single, nil)
+			require.NoError(t, err)
+			claimed, ok, err := model.ClaimSystemTask(queued.ID, queued.Type, "storage-runner", time.Now().Add(time.Minute).Unix())
+			require.NoError(t, err)
+			require.True(t, ok)
+			callback := "test:intelligence-storage-" + phase
+			require.NoError(t, db.Callback().Update().Before("gorm:update").Register(callback, func(tx *gorm.DB) {
+				updates, ok := tx.Statement.Dest.(map[string]any)
+				if !ok || tx.Statement.Table != "system_tasks" {
+					return
+				}
+				result, hasResult := updates["result"].(string)
+				_, terminal := updates["status"]
+				if hasResult && gjson.Get(result, "channels.#").Int() > 0 && ((phase == "partial" && !terminal) || (phase == "final" && terminal)) {
+					tx.AddError(fmt.Errorf("synthetic local storage failure"))
+				}
+			}))
+			defer func() { require.NoError(t, db.Callback().Update().Remove(callback)) }()
+			before := streamRequests.Load()
+			handler.Run(context.Background(), claimed, "storage-runner")
+			stored, err := model.GetSystemTaskByTaskID(queued.TaskID)
+			require.NoError(t, err)
+			assert.Equal(t, model.SystemTaskStatusFailed, stored.Status)
+			assert.Equal(t, "Failed to save intelligence test results", stored.Error)
+			assert.Equal(t, before+1, streamRequests.Load(), "saving must not retry a completed upstream call")
+			if phase == "final" {
+				assert.Equal(t, output, gjson.Get(string(stored.Result), "channels.0.html").String())
+			}
+			var locks int64
+			require.NoError(t, db.Model(&model.SystemTaskLock{}).Where("task_id = ?", queued.TaskID).Count(&locks).Error)
+			assert.Zero(t, locks)
+		})
+	}
 	checkParallel.Store(false)
 	require.NoError(t, db.Model(&channels[0]).Update("models", "gpt-4o-mini,second-model").Error)
 	multi := intelligenceConfig{Groups: []intelligenceGroup{{Group: "vip", Models: []string{"gpt-4o-mini", "second-model"}, Endpoint: "openai", Times: []string{"09:00"}}}, Questions: config.Questions}
@@ -475,7 +511,7 @@ func TestIntelligenceMonitorDatabase(t *testing.T) {
 	assert.Equal(t, output, gjson.GetBytes(previewJSON, "result.channels.0.html").String())
 
 	// Completed subrequests can be retried and previewed while a sibling is blocked.
-	oldRequestID := gjson.Get(active.Result, "channels.0.request_id").String()
+	oldRequestID := gjson.Get(string(active.Result), "channels.0.request_id").String()
 	rowTarget := map[string]any{"group": "vip", "model": "gpt-4o-mini", "channel_id": 1, "question_index": 0}
 	assert.Equal(t, http.StatusConflict, retryCall(multiTask.TaskID, map[string]any{"group": "vip", "model": "second-model", "channel_id": 1, "question_index": 0}).Code)
 	queuedPartial := retryCall(multiTask.TaskID, rowTarget)
@@ -486,11 +522,11 @@ func TestIntelligenceMonitorDatabase(t *testing.T) {
 	assert.False(t, ended, "a stale completion must not discard an accepted retry")
 	require.Eventually(t, func() bool {
 		current, err := model.GetSystemTaskByTaskID(multiTask.TaskID)
-		return err == nil && current.Status == model.SystemTaskStatusRunning && gjson.Get(current.Result, "channels.0.request_id").String() != oldRequestID
+		return err == nil && current.Status == model.SystemTaskStatusRunning && gjson.Get(string(current.Result), "channels.0.request_id").String() != oldRequestID
 	}, 5*time.Second, 10*time.Millisecond)
 	partial, err := model.GetSystemTaskByTaskID(multiTask.TaskID)
 	require.NoError(t, err)
-	assert.Equal(t, output, gjson.Get(partial.Result, "channels.0.html").String())
+	assert.Equal(t, output, gjson.Get(string(partial.Result), "channels.0.html").String())
 	assert.EqualValues(t, 0, gjson.Get(partial.State, "models.1.processed").Int())
 	unblockSecondModel()
 	<-multiFinished
@@ -499,8 +535,8 @@ func TestIntelligenceMonitorDatabase(t *testing.T) {
 	require.Equal(t, model.SystemTaskStatusSucceeded, multiTask.Status, multiTask.Error)
 	assert.EqualValues(t, 1, gjson.Get(multiTask.State, "models.1.processed").Int())
 	assert.EqualValues(t, 100, gjson.Get(multiTask.State, "progress").Int())
-	assert.Equal(t, "gpt-4o-mini", gjson.Get(multiTask.Result, "channels.0.model").String())
-	assert.Equal(t, "second-model", gjson.Get(multiTask.Result, "channels.1.model").String())
+	assert.Equal(t, "gpt-4o-mini", gjson.Get(string(multiTask.Result), "channels.0.model").String())
+	assert.Equal(t, "second-model", gjson.Get(string(multiTask.Result), "channels.1.model").String())
 	publicMulti, err := publishedIntelligenceTask(multiTask, false, false)
 	require.NoError(t, err)
 	assert.Equal(t, []gin.H{
@@ -522,23 +558,23 @@ func TestIntelligenceMonitorDatabase(t *testing.T) {
 		defer func() { unblockQuestion(); <-done }()
 		require.Eventually(t, func() bool {
 			task, err := model.GetSystemTaskByTaskID(queued.TaskID)
-			return err == nil && gjson.Get(task.Result, "channels.#").Int() == 1
+			return err == nil && gjson.Get(string(task.Result), "channels.#").Int() == 1
 		}, 5*time.Second, 10*time.Millisecond)
 		original, err := model.GetSystemTaskByTaskID(queued.TaskID)
 		require.NoError(t, err)
-		requestID := gjson.Get(original.Result, "channels.0.request_id").String()
+		requestID := gjson.Get(string(original.Result), "channels.0.request_id").String()
 		target := map[string]any{"group": "vip", "model": "gpt-4o-mini", "channel_id": 1, "question_index": 0}
 		assert.Equal(t, http.StatusConflict, retryCall(queued.TaskID, map[string]string{"group": "vip", "model": "gpt-4o-mini"}).Code)
 		response := retryCall(queued.TaskID, target)
 		require.True(t, gjson.GetBytes(response.Body.Bytes(), "success").Bool(), response.Body.String())
 		require.Eventually(t, func() bool {
 			task, err := model.GetSystemTaskByTaskID(queued.TaskID)
-			return err == nil && gjson.Get(task.Result, "channels.0.request_id").String() != requestID
+			return err == nil && gjson.Get(string(task.Result), "channels.0.request_id").String() != requestID
 		}, 5*time.Second, 10*time.Millisecond)
 		active, err := model.GetSystemTaskByTaskID(queued.TaskID)
 		require.NoError(t, err)
 		assert.Equal(t, model.SystemTaskStatusRunning, active.Status)
-		assert.Equal(t, "<html>first selection</html>", gjson.Get(active.Result, "channels.0.html").String())
+		assert.Equal(t, "<html>first selection</html>", gjson.Get(string(active.Result), "channels.0.html").String())
 		assert.EqualValues(t, 1, gjson.Get(active.State, "models.0.processed").Int())
 		assert.EqualValues(t, 2, gjson.Get(active.State, "models.0.total").Int())
 		unblockQuestion()
@@ -546,8 +582,8 @@ func TestIntelligenceMonitorDatabase(t *testing.T) {
 		finished, err := model.GetSystemTaskByTaskID(queued.TaskID)
 		require.NoError(t, err)
 		assert.Equal(t, model.SystemTaskStatusSucceeded, finished.Status)
-		assert.Equal(t, "<html>second selection</html>", gjson.Get(finished.Result, "channels.1.html").String())
-		secondID := gjson.Get(finished.Result, "channels.1.request_id").String()
+		assert.Equal(t, "<html>second selection</html>", gjson.Get(string(finished.Result), "channels.1.html").String())
+		secondID := gjson.Get(string(finished.Result), "channels.1.request_id").String()
 		// The same row-specific contract also applies to an already finished run.
 		require.True(t, gjson.GetBytes(retryCall(queued.TaskID, target).Body.Bytes(), "success").Bool())
 		claimed, acquired, err = model.ClaimSystemTask(queued.ID, queued.Type, "finished-question-runner", time.Now().Add(time.Minute).Unix())
@@ -557,8 +593,8 @@ func TestIntelligenceMonitorDatabase(t *testing.T) {
 		finished, err = model.GetSystemTaskByTaskID(queued.TaskID)
 		require.NoError(t, err)
 		assert.Equal(t, model.SystemTaskStatusSucceeded, finished.Status)
-		assert.EqualValues(t, 2, gjson.Get(finished.Result, "channels.#").Int())
-		assert.Equal(t, secondID, gjson.Get(finished.Result, "channels.0.request_id").String())
+		assert.EqualValues(t, 2, gjson.Get(string(finished.Result), "channels.#").Int())
+		assert.Equal(t, secondID, gjson.Get(string(finished.Result), "channels.0.request_id").String())
 		assert.EqualValues(t, 2, gjson.Get(finished.State, "models.0.processed").Int())
 		// Completed siblings are independently retryable even before the runner claims the batch.
 		require.True(t, gjson.GetBytes(retryCall(queued.TaskID, target).Body.Bytes(), "success").Bool())
@@ -572,13 +608,13 @@ func TestIntelligenceMonitorDatabase(t *testing.T) {
 		finished, err = model.GetSystemTaskByTaskID(queued.TaskID)
 		require.NoError(t, err)
 		assert.Equal(t, model.SystemTaskStatusSucceeded, finished.Status)
-		assert.NotEqual(t, secondID, gjson.Get(finished.Result, "channels.0.request_id").String())
+		assert.NotEqual(t, secondID, gjson.Get(string(finished.Result), "channels.0.request_id").String())
 		assert.EqualValues(t, 2, gjson.Get(finished.State, "models.0.processed").Int())
 	})
 
 	t.Run("retry replaces only the recorded model and rejects duplicate or invalid retries", func(t *testing.T) {
 		var original intelligenceResult
-		require.NoError(t, common.UnmarshalJsonStr(multiTask.Result, &original))
+		require.NoError(t, common.UnmarshalJsonStr(string(multiTask.Result), &original))
 		require.Len(t, original.Channels, 2)
 		originalID, originalCreatedAt := multiTask.TaskID, multiTask.CreatedAt
 		// A failed model can be retried using its recorded prompt even after settings change.
@@ -604,7 +640,7 @@ func TestIntelligenceMonitorDatabase(t *testing.T) {
 		pending, err := model.GetSystemTaskByTaskID(originalID)
 		require.NoError(t, err)
 		var pendingResult intelligenceResult
-		require.NoError(t, common.UnmarshalJsonStr(pending.Result, &pendingResult))
+		require.NoError(t, common.UnmarshalJsonStr(string(pending.Result), &pendingResult))
 		assert.Equal(t, original.Channels[1:], pendingResult.Channels)
 		claimed, acquired, err := model.ClaimSystemTask(pending.ID, intelligenceTaskType, "model-retry", time.Now().Add(time.Minute).Unix())
 		require.NoError(t, err)
@@ -618,7 +654,7 @@ func TestIntelligenceMonitorDatabase(t *testing.T) {
 		assert.EqualValues(t, 1, streamRequests.Load()-beforeRequests)
 		assert.Equal(t, originalCreatedAt, finished.CreatedAt)
 		var replaced intelligenceResult
-		require.NoError(t, common.UnmarshalJsonStr(finished.Result, &replaced))
+		require.NoError(t, common.UnmarshalJsonStr(string(finished.Result), &replaced))
 		require.Len(t, replaced.Channels, 2)
 		assert.Equal(t, original.Channels[1], replaced.Channels[0])
 		assert.Equal(t, "gpt-4o-mini", replaced.Channels[1].Model)
@@ -642,7 +678,7 @@ func TestIntelligenceMonitorDatabase(t *testing.T) {
 		failed, err := model.GetSystemTaskByTaskID(originalID)
 		require.NoError(t, err)
 		assert.Equal(t, model.SystemTaskStatusFailed, failed.Status)
-		require.NoError(t, common.UnmarshalJsonStr(failed.Result, &replaced))
+		require.NoError(t, common.UnmarshalJsonStr(string(failed.Result), &replaced))
 		assert.Equal(t, original.Channels[1:], replaced.Channels)
 		deleted, err := model.DeleteIntelligenceTestResult(originalID)
 		require.NoError(t, err)
@@ -768,12 +804,12 @@ func TestIntelligenceMonitorDatabase(t *testing.T) {
 		require.NoError(t, err)
 		if terminal == "response.completed" {
 			assert.Equal(t, model.SystemTaskStatusSucceeded, streamTask.Status, streamTask.Result)
-			assert.Equal(t, output, gjson.Get(streamTask.Result, "channels.0.html").String())
-			assert.Greater(t, gjson.Get(streamTask.Result, "channels.0.tokens_per_second").Float(), float64(0))
-			assert.False(t, gjson.Get(streamTask.Result, "channels.0.average_tps").Bool())
+			assert.Equal(t, output, gjson.Get(string(streamTask.Result), "channels.0.html").String())
+			assert.Greater(t, gjson.Get(string(streamTask.Result), "channels.0.tokens_per_second").Float(), float64(0))
+			assert.False(t, gjson.Get(string(streamTask.Result), "channels.0.average_tps").Bool())
 		} else {
 			assert.Equal(t, model.SystemTaskStatusFailed, streamTask.Status)
-			assert.Empty(t, gjson.Get(streamTask.Result, "channels.0.html").String())
+			assert.Empty(t, gjson.Get(string(streamTask.Result), "channels.0.html").String())
 		}
 	}
 
@@ -801,7 +837,7 @@ func TestIntelligenceMonitorDatabase(t *testing.T) {
 	require.Equal(t, model.SystemTaskStatusSucceeded, selectedTask.Status, selectedTask.Result)
 	assert.EqualValues(t, 3, streamRequests.Load()-beforeSelected)
 	var selectedResult intelligenceResult
-	require.NoError(t, common.UnmarshalJsonStr(selectedTask.Result, &selectedResult))
+	require.NoError(t, common.UnmarshalJsonStr(string(selectedTask.Result), &selectedResult))
 	require.Len(t, selectedResult.Channels, 3)
 	assert.Equal(t, "vip", selectedResult.Channels[0].Group)
 	assert.Equal(t, 1, selectedResult.Channels[0].QuestionIndex)
@@ -1021,33 +1057,33 @@ func TestIntelligenceMonitorDatabase(t *testing.T) {
 				attempts := tc.attempts
 				if tc.disableFallback {
 					assert.Equal(t, model.SystemTaskStatusFailed, task.Status)
-					assert.Equal(t, tc.errorMessage, gjson.Get(task.Result, "channels.0.error").String())
-					assert.False(t, gjson.Get(task.Result, "channels.0.fallback_source").Exists())
+					assert.Equal(t, tc.errorMessage, gjson.Get(string(task.Result), "channels.0.error").String())
+					assert.False(t, gjson.Get(string(task.Result), "channels.0.fallback_source").Exists())
 					assert.Equal(t, beforeLocal, streamRequests.Load())
 				} else if tc.errorMessage != "" {
 					attempts++
-					assert.Equal(t, tc.errorMessage, gjson.Get(task.Result, "channels.0.external_error").String())
-					assert.Equal(t, "local", gjson.Get(task.Result, "channels.0.fallback_source").String())
-					assert.False(t, gjson.Get(task.Result, "channels.0.external_result").Exists())
+					assert.Equal(t, tc.errorMessage, gjson.Get(string(task.Result), "channels.0.external_error").String())
+					assert.Equal(t, "local", gjson.Get(string(task.Result), "channels.0.fallback_source").String())
+					assert.False(t, gjson.Get(string(task.Result), "channels.0.external_result").Exists())
 					if tc.localFailure {
 						attempts += 2
 						assert.Equal(t, model.SystemTaskStatusFailed, task.Status)
-						assert.Empty(t, gjson.Get(task.Result, "channels.0.html").String())
+						assert.Empty(t, gjson.Get(string(task.Result), "channels.0.html").String())
 					} else {
 						assert.Equal(t, model.SystemTaskStatusSucceeded, task.Status)
-						assert.Equal(t, output, gjson.Get(task.Result, "channels.0.html").String())
-						assert.Empty(t, gjson.Get(task.Result, "channels.0.error").String())
+						assert.Equal(t, output, gjson.Get(string(task.Result), "channels.0.html").String())
+						assert.Empty(t, gjson.Get(string(task.Result), "channels.0.error").String())
 						assert.EqualValues(t, beforeLocal+1, streamRequests.Load())
 					}
 					assert.NotContains(t, task.Result, "private error")
 				} else {
 					assert.Equal(t, model.SystemTaskStatusSucceeded, task.Status, task.Result)
-					assert.Equal(t, "21", gjson.Get(task.Result, "channels.0.external_result.answer").String())
-					assert.InDelta(t, 10, gjson.Get(task.Result, "channels.0.tokens_per_second").Float(), 0.01)
-					assert.True(t, gjson.Get(task.Result, "channels.0.average_tps").Bool())
+					assert.Equal(t, "21", gjson.Get(string(task.Result), "channels.0.external_result.answer").String())
+					assert.InDelta(t, 10, gjson.Get(string(task.Result), "channels.0.tokens_per_second").Float(), 0.01)
+					assert.True(t, gjson.Get(string(task.Result), "channels.0.average_tps").Bool())
 					assert.Equal(t, beforeLocal, streamRequests.Load(), "successful external tests must not run locally")
 				}
-				assert.Len(t, gjson.Get(task.Result, "channels.0.attempts").Array(), attempts)
+				assert.Len(t, gjson.Get(string(task.Result), "channels.0.attempts").Array(), attempts)
 				for range tc.attempts {
 					select {
 					case key := <-keys:
@@ -1239,7 +1275,7 @@ func TestIntelligenceHistoryRetention(t *testing.T) {
 				require.NoError(t, err)
 				require.NoError(t, db.Create(&model.SystemTask{
 					TaskID: id, Type: intelligenceTaskType, Status: status,
-					Payload: string(encoded), Result: string(result), CreatedAt: now.Unix(),
+					Payload: string(encoded), Result: model.LongText(result), CreatedAt: now.Unix(),
 				}).Error)
 			}
 			legacy := intelligenceConfig{Group: "regular", Model: "model", Endpoint: "openai"}
@@ -1346,6 +1382,10 @@ func TestIntelligencePublicResultHidesInternalErrors(t *testing.T) {
 	for _, private := range []string{"private prompt", "private-worker", "private-provider", "database://secret", "api-key=secret"} {
 		assert.NotContains(t, string(encoded), private)
 	}
+	task.Error = intelligenceResultStorageError
+	response, err = publishedIntelligenceTask(task, true, false)
+	require.NoError(t, err)
+	assert.Equal(t, intelligenceResultStorageError, response["error"])
 }
 
 func TestIntelligenceExternalFailureDetailsAreAdminOnly(t *testing.T) {
@@ -1364,7 +1404,7 @@ func TestIntelligenceExternalFailureDetailsAreAdminOnly(t *testing.T) {
 				Endpoint: "external", Error: tc.persisted, HTTPStatus: tc.httpStatus,
 			}}})
 			require.NoError(t, err)
-			task := &model.SystemTask{Payload: "{}", Result: string(result)}
+			task := &model.SystemTask{Payload: "{}", Result: model.LongText(result)}
 			for _, admin := range []bool{true, false} {
 				response, err := publishedIntelligenceTask(task, false, admin)
 				require.NoError(t, err)
@@ -1400,7 +1440,7 @@ func TestIntelligencePublishedRetryCount(t *testing.T) {
 				Attempts: make([]intelligenceAttempt, tc.attempts),
 			}}})
 			require.NoError(t, err)
-			task := &model.SystemTask{Payload: `{}`, Result: string(result)}
+			task := &model.SystemTask{Payload: `{}`, Result: model.LongText(result)}
 			for _, admin := range []bool{false, true} {
 				response, err := publishedIntelligenceTask(task, false, admin)
 				require.NoError(t, err)

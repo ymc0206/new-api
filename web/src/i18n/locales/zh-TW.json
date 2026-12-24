@@ -4233,6 +4233,7 @@
     "Intelligence test output exceeded 128 KiB": "智商檢測輸出超過 128 KiB",
     "Intelligence test queued": "智商檢測已加入佇列",
     "Intelligence test request failed": "智商檢測請求失敗",
+    "Failed to save intelligence test results": "智慧檢測結果儲存失敗",
     "Intelligence test returned no output": "智商檢測未傳回內容",
     "Intelligence test source": "智商檢測來源",
     "Intelligence test was cancelled": "智商檢測已取消",

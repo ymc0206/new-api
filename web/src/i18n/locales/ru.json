@@ -4233,6 +4233,7 @@
     "Intelligence test output exceeded 128 KiB": "Вывод теста превысил 128 KiB",
     "Intelligence test queued": "Тест интеллекта добавлен в очередь",
     "Intelligence test request failed": "Ошибка запроса теста интеллекта",
+    "Failed to save intelligence test results": "Не удалось сохранить результаты проверки интеллекта",
     "Intelligence test returned no output": "Тест интеллекта не вернул результат",
     "Intelligence test source": "Источник теста интеллекта",
     "Intelligence test was cancelled": "Тест интеллекта отменён",

@@ -4233,6 +4233,7 @@
     "Intelligence test output exceeded 128 KiB": "La sortie du test dépasse 128 KiB",
     "Intelligence test queued": "Test d’intelligence mis en file d’attente",
     "Intelligence test request failed": "Échec de la requête du test",
+    "Failed to save intelligence test results": "Échec de l’enregistrement des résultats du test d’intelligence",
     "Intelligence test returned no output": "Le test n’a renvoyé aucun contenu",
     "Intelligence test source": "Source du test d'intelligence",
     "Intelligence test was cancelled": "Test d’intelligence annulé",

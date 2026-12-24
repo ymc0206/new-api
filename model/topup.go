@@ -134,9 +134,24 @@ func calculateInviteRechargeRebateQuota(quotaToAdd int) int {
 
 func isFirstSuccessfulPaidTopUpTx(tx *gorm.DB, userId int) (bool, error) {
 	var count int64
-	err := tx.Model(&TopUp{}).
+	if err := tx.Model(&AffiliateReward{}).
+		Where("invitee_id = ? AND type = ?", userId, AffiliateRewardTypeFirstTopUp).
+		Count(&count).Error; err != nil || count > 0 {
+		return false, err
+	}
+	if err := tx.Model(&TopUp{}).
 		Where("user_id = ? AND status = ? AND amount > 0", userId, common.TopUpStatusSuccess).
-		Count(&count).Error
+		Count(&count).Error; err != nil || count > 0 {
+		return false, err
+	}
+	if err := tx.Unscoped().Model(&Redemption{}).
+		Where("used_user_id = ? AND status = ? AND quota > 0", userId, common.RedemptionCodeStatusUsed).
+		Count(&count).Error; err != nil || count > 0 {
+		return false, err
+	}
+	err := tx.Model(&BillingTransaction{}).
+		Where("user_id = ? AND type = ? AND status = ? AND detail = ? AND quota > 0",
+			userId, BillingTypeAdminAdjustment, "success", "add").Count(&count).Error
 	return count == 0, err
 }
 
@@ -172,8 +187,14 @@ func completePendingTopUpTx(tx *gorm.DB, topUp *TopUp, quotaToAdd int, userUpdat
 		return nil, err
 	}
 
+	return grantInviteRechargeRebateTx(tx, &user, isFirstTopUp, quotaToAdd, int64(topUp.Id))
+}
+
+// All recharge paths call this while holding the invitee row lock. Keep the
+// upstream reward credit helper so wallet and lifetime limits remain enforced.
+func grantInviteRechargeRebateTx(tx *gorm.DB, user *User, isFirstTopUp bool, quotaToAdd int, sourceId int64) (*inviteRechargeRebateResult, error) {
 	rebateQuota := calculateInviteRechargeRebateQuota(quotaToAdd)
-	if !isFirstTopUp || user.InviterId <= 0 || rebateQuota <= 0 || !operation_setting.IsPaymentComplianceConfirmed() {
+	if !isFirstTopUp || user.InviterId <= 0 || user.InviterId == user.Id || rebateQuota <= 0 || !operation_setting.IsPaymentComplianceConfirmed() {
 		return nil, nil
 	}
 	// A missing inviter does not prevent crediting the paying user. Lock an
@@ -186,12 +207,12 @@ func completePendingTopUpTx(tx *gorm.DB, topUp *TopUp, quotaToAdd int, userUpdat
 		return nil, err
 	}
 	created, err := creditAffiliateRewardTx(tx, &AffiliateReward{
-		EventKey:  fmt.Sprintf("first-topup:%d", topUp.Id),
+		EventKey:  fmt.Sprintf("first-recharge:%d", user.Id),
 		InviterId: user.InviterId,
-		InviteeId: topUp.UserId,
+		InviteeId: user.Id,
 		Type:      AffiliateRewardTypeFirstTopUp,
 		Quota:     rebateQuota,
-		SourceId:  int64(topUp.Id),
+		SourceId:  sourceId,
 	})
 	if err != nil {
 		return nil, err
@@ -202,7 +223,7 @@ func completePendingTopUpTx(tx *gorm.DB, topUp *TopUp, quotaToAdd int, userUpdat
 
 	return &inviteRechargeRebateResult{
 		InviterId:   user.InviterId,
-		InviteeId:   topUp.UserId,
+		InviteeId:   user.Id,
 		RebateQuota: rebateQuota,
 	}, nil
 }

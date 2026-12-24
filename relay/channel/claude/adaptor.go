@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -99,7 +100,7 @@ func shouldAppendClaudeBetaQuery(info *relaycommon.RelayInfo) bool {
 	if info.ChannelOtherSettings.ClaudeBetaQuery {
 		return true
 	}
-	return false
+	return common.GetEnvOrDefaultBool("CLAUDE_CODE_HEADERS_ENABLED", false)
 }
 
 func CommonClaudeHeadersOperation(c *gin.Context, req *http.Header, info *relaycommon.RelayInfo) {
@@ -122,6 +123,36 @@ func (a *Adaptor) SetupRequestHeader(c *gin.Context, req *http.Header, info *rel
 	}
 	req.Set("anthropic-version", anthropicVersion)
 	CommonClaudeHeadersOperation(c, req, info)
+	if common.GetEnvOrDefaultBool("CLAUDE_CODE_HEADERS_ENABLED", false) {
+		for name, value := range map[string]string{
+			"User-Agent":                                "claude-cli/2.1.239 (external, cli)",
+			"X-App":                                     "cli",
+			"X-Stainless-Lang":                          "js",
+			"X-Stainless-Package-Version":               "0.94.0",
+			"X-Stainless-OS":                            "Linux",
+			"X-Stainless-Arch":                          "arm64",
+			"X-Stainless-Runtime":                       "node",
+			"X-Stainless-Runtime-Version":               "v24.3.0",
+			"X-Stainless-Retry-Count":                   "0",
+			"X-Stainless-Timeout":                       "600",
+			"Anthropic-Dangerous-Direct-Browser-Access": "true",
+		} {
+			req.Set(name, value)
+		}
+		betaValues := append(req.Values("Anthropic-Beta"), "claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14,fine-grained-tool-streaming-2025-05-14")
+		seen := make(map[string]bool)
+		var beta []string
+		for _, value := range betaValues {
+			for item := range strings.SplitSeq(value, ",") {
+				item = strings.TrimSpace(item)
+				if item != "" && !seen[item] {
+					seen[item] = true
+					beta = append(beta, item)
+				}
+			}
+		}
+		req.Set("Anthropic-Beta", strings.Join(beta, ","))
+	}
 	return nil
 }
 

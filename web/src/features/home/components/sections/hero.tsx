@@ -23,7 +23,7 @@ import { useTranslation } from 'react-i18next'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 
-import { MEDIA_WORKSPACE_ID, type HomeTemplate } from '../../constants'
+import { MEDIA_WORKSPACE_URL, type HomeTemplate } from '../../constants'
 import { ProtocolPreview } from '../hero-terminal-demo'
 
 interface HeroProps {
@@ -36,7 +36,11 @@ interface HeroProps {
 export function Hero(props: HeroProps) {
   const { t } = useTranslation()
   const mediaLink = (
-    <a href={props.mediaWorkspaceUrl ?? `#${MEDIA_WORKSPACE_ID}`} />
+    <a
+      href={props.mediaWorkspaceUrl ?? MEDIA_WORKSPACE_URL}
+      target='_blank'
+      rel='noopener noreferrer'
+    />
   )
   const startLink = (
     <Link to={props.isAuthenticated ? '/dashboard' : '/sign-up'} />

@@ -4233,6 +4233,7 @@
     "Intelligence test output exceeded 128 KiB": "Đầu ra kiểm tra vượt quá 128 KiB",
     "Intelligence test queued": "Đã thêm bài kiểm tra trí tuệ vào hàng đợi",
     "Intelligence test request failed": "Yêu cầu kiểm tra trí tuệ thất bại",
+    "Failed to save intelligence test results": "Không thể lưu kết quả kiểm tra trí tuệ",
     "Intelligence test returned no output": "Bài kiểm tra trí tuệ không trả về nội dung",
     "Intelligence test source": "Nguồn kiểm tra trí tuệ",
     "Intelligence test was cancelled": "Đã hủy kiểm tra trí tuệ",

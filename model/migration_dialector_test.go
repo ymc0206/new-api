@@ -335,6 +335,29 @@ func TestMigrationSchemaStability(t *testing.T) {
 				})
 			}
 
+			t.Run("animation_publications_fresh_and_repeat", func(t *testing.T) {
+				const table = "migration_animation_publication_test"
+				t.Cleanup(func() { require.NoError(t, db.Migrator().DropTable(table)) })
+				t.Logf("Testing new animation publication table with %s", dialect)
+				require.NoError(t, db.Table(table).AutoMigrate(&AnimationPublication{}))
+				row := AnimationPublication{
+					ID: 1, UserID: 17, Title: "migration check", ModelName: "model",
+					GroupName: "group", Effort: "medium", Cover: "data:image/webp;base64,AA==",
+					Filename: "migration-check.json", CreatedAt: 1700000000,
+					ReviewStatus: AnimationPending,
+				}
+				require.NoError(t, db.Table(table).Create(&row).Error)
+				recorder.reset()
+				require.NoError(t, db.Table(table).AutoMigrate(&AnimationPublication{}))
+				assert.Empty(t, recorder.schemaMutations(), "repeated startup must not alter the new publication schema")
+				var stored AnimationPublication
+				require.NoError(t, db.Table(table).First(&stored, row.ID).Error)
+				assert.Equal(t, row, stored)
+				duplicate := row
+				duplicate.ID = 0
+				assert.Error(t, db.Table(table).Create(&duplicate).Error, "publication filenames must remain unique")
+			})
+
 			t.Run("identity_and_indexes", func(t *testing.T) {
 				const table = "migration_identity_test"
 				t.Cleanup(func() { _ = db.Migrator().DropTable(table) })

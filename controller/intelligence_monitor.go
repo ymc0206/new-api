@@ -32,6 +32,8 @@ import (
 
 const intelligenceOptionKey = "IntelligenceMonitorConfig"
 const intelligenceTaskType = model.SystemTaskTypeIntelligenceTest
+
+const intelligenceResultStorageError = "Failed to save intelligence test results"
 const intelligenceResultsPerGroup = 20
 const manxueTestTimeout = 10 * time.Minute
 
@@ -398,7 +400,7 @@ func publishedIntelligenceTask(task *model.SystemTask, includeHTML bool, admin b
 	}
 	var result intelligenceResult
 	if task.Result != "" {
-		if err := common.UnmarshalJsonStr(task.Result, &result); err != nil {
+		if err := common.UnmarshalJsonStr(string(task.Result), &result); err != nil {
 			return nil, err
 		}
 	}
@@ -481,6 +483,9 @@ func publishedIntelligenceTask(task *model.SystemTask, includeHTML bool, admin b
 	errorMessage := ""
 	if task.Error != "" {
 		errorMessage = "Intelligence test request failed"
+		if task.Error == intelligenceResultStorageError {
+			errorMessage = intelligenceResultStorageError
+		}
 	}
 	var retry *intelligenceRetryTarget
 	if task.Status == model.SystemTaskStatusPending || task.Status == model.SystemTaskStatusRunning {
@@ -550,7 +555,7 @@ func pruneIntelligenceHistory(ctx context.Context, now time.Time) (int64, error)
 		}
 		var result intelligenceResult
 		if task.Result != "" {
-			if err := common.UnmarshalJsonStr(task.Result, &result); err != nil {
+			if err := common.UnmarshalJsonStr(string(task.Result), &result); err != nil {
 				return err
 			}
 		}
@@ -810,7 +815,7 @@ func RetryIntelligenceModel(c *gin.Context) {
 	}
 	var result intelligenceResult
 	if task.Result != "" {
-		if err := common.UnmarshalJsonStr(task.Result, &result); err != nil {
+		if err := common.UnmarshalJsonStr(string(task.Result), &result); err != nil {
 			common.ApiError(c, err)
 			return
 		}
@@ -1021,7 +1026,7 @@ func (intelligenceTestHandler) Run(ctx context.Context, task *model.SystemTask, 
 	}
 	var retained intelligenceResult
 	if config.Retry != nil && task.Result != "" {
-		if err := common.UnmarshalJsonStr(task.Result, &retained); err != nil {
+		if err := common.UnmarshalJsonStr(string(task.Result), &retained); err != nil {
 			finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusFailed, retained, err)
 			return
 		}
@@ -1116,6 +1121,7 @@ func (intelligenceTestHandler) Run(ctx context.Context, task *model.SystemTask, 
 	state.Total = total + offset
 	state.Processed = offset
 	if err := model.UpdateSystemTaskState(task.TaskID, runnerID, state); err != nil {
+		failIntelligencePersistence(task, runnerID, err)
 		return
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -1197,7 +1203,11 @@ func (intelligenceTestHandler) Run(ctx context.Context, task *model.SystemTask, 
 		// Only this runner writes results. HTTP requests append to the payload;
 		// polling lets a retry start even while all other responses are blocked.
 		current, err := model.GetIntelligenceTaskExecution(task.TaskID)
-		if err != nil || current == nil || current.Status != model.SystemTaskStatusRunning || current.LockedBy != runnerID {
+		if err != nil {
+			failIntelligencePersistence(task, runnerID, err)
+			return
+		}
+		if current == nil || current.Status != model.SystemTaskStatusRunning || current.LockedBy != runnerID {
 			return
 		}
 		var latest intelligenceConfig
@@ -1250,6 +1260,7 @@ func (intelligenceTestHandler) Run(ctx context.Context, task *model.SystemTask, 
 		}
 		if dirty {
 			if err := model.UpdateSystemTaskStateAndResult(task.TaskID, runnerID, state, partial); err != nil {
+				failIntelligencePersistence(task, runnerID, err)
 				return
 			}
 			dirty = false
@@ -1260,7 +1271,11 @@ func (intelligenceTestHandler) Run(ctx context.Context, task *model.SystemTask, 
 				status, message = model.SystemTaskStatusFailed, "No intelligence test completed successfully"
 			}
 			finished, err := model.FinishIntelligenceTest(current, runnerID, status, partial, message)
-			if err != nil || finished {
+			if err != nil {
+				failIntelligencePersistence(task, runnerID, err)
+				return
+			}
+			if finished {
 				return
 			}
 			continue // A concurrent retry won the finalization race.
@@ -1287,6 +1302,16 @@ func (intelligenceTestHandler) Run(ctx context.Context, task *model.SystemTask, 
 				}
 			}
 		}
+	}
+}
+
+func failIntelligencePersistence(task *model.SystemTask, runnerID string, err error) {
+	if errors.Is(err, model.ErrSystemTaskLockLost) {
+		return
+	}
+	common.SysLog(common.LogText("system task %s failed to persist result: %v", task.TaskID, common.PublicError(err)))
+	if finishErr := model.FailSystemTaskPreservingResult(task.TaskID, runnerID, intelligenceResultStorageError); finishErr != nil && !errors.Is(finishErr, model.ErrSystemTaskLockLost) {
+		common.SysLog(common.LogText("system task %s failed to persist result: %v", task.TaskID, common.PublicError(finishErr)))
 	}
 }
 

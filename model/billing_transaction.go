@@ -217,6 +217,7 @@ func AdjustUserQuotaWithBilling(userId int, value int, mode string, operatorUser
 	}
 	var user User
 	applied := false
+	var rebateResult *inviteRechargeRebateResult
 	err = DB.Transaction(func(tx *gorm.DB) error {
 		if err := lockForUpdate(tx).First(&user, userId).Error; err != nil {
 			return err
@@ -236,7 +237,15 @@ func AdjustUserQuotaWithBilling(userId int, value int, mode string, operatorUser
 			return fmt.Errorf("invalid quota adjustment mode")
 		}
 		delta = newQuota - oldQuota
-		created, err := createBillingTransactionIfAbsent(tx, &BillingTransaction{
+		isFirstRecharge := false
+		if mode == "add" && delta > 0 {
+			var checkErr error
+			isFirstRecharge, checkErr = isFirstSuccessfulPaidTopUpTx(tx, userId)
+			if checkErr != nil {
+				return checkErr
+			}
+		}
+		transaction := &BillingTransaction{
 			EventKey:       reference,
 			UserId:         userId,
 			Type:           BillingTypeAdminAdjustment,
@@ -247,7 +256,8 @@ func AdjustUserQuotaWithBilling(userId int, value int, mode string, operatorUser
 			OperatorUserId: operatorUserId,
 			CreatedAt:      common.GetTimestamp(),
 			Detail:         mode,
-		})
+		}
+		created, err := createBillingTransactionIfAbsent(tx, transaction)
 		if err != nil {
 			return err
 		}
@@ -262,6 +272,10 @@ func AdjustUserQuotaWithBilling(userId int, value int, mode string, operatorUser
 		if err := tx.Model(&User{}).Where("id = ?", userId).Update("quota", newQuota).Error; err != nil {
 			return err
 		}
+		rebateResult, err = grantInviteRechargeRebateTx(tx, &user, isFirstRecharge, delta, transaction.Id)
+		if err != nil {
+			return err
+		}
 		applied = true
 		return nil
 	})
@@ -272,6 +286,7 @@ func AdjustUserQuotaWithBilling(userId int, value int, mode string, operatorUser
 		if cacheErr := invalidateUserCache(userId); cacheErr != nil {
 			common.SysLog(fmt.Sprintf("failed to invalidate user cache after quota adjustment: %s", cacheErr.Error()))
 		}
+		recordInviteRechargeRebateLog(rebateResult, delta, 0)
 	}
 	return oldQuota, newQuota, delta, nil
 }

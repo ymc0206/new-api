@@ -173,6 +173,7 @@ func Redeem(key string, userId int) (quota int, err error) {
 		return 0, errors.New("invalid user id")
 	}
 	redemption := &Redemption{}
+	var rebateResult *inviteRechargeRebateResult
 
 	keyCol := "`key`"
 	if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
@@ -192,6 +193,14 @@ func Redeem(key string, userId int) (quota int, err error) {
 		}
 		if redemption.ExpiredTime != 0 && redemption.ExpiredTime < common.GetTimestamp() {
 			return ErrRedemptionExpired
+		}
+		var user User
+		if err := lockForUpdate(tx).Select("id", "inviter_id").Where("id = ?", userId).First(&user).Error; err != nil {
+			return err
+		}
+		isFirstRecharge, err := isFirstSuccessfulPaidTopUpTx(tx, userId)
+		if err != nil {
+			return err
 		}
 		if redemption.LimitOnePerUser || redemption.RandomAmount {
 			if redemption.BatchId == "" {
@@ -266,7 +275,11 @@ func Redeem(key string, userId int) (quota int, err error) {
 				return err
 			}
 		}
-		return creditTopUpQuota(tx, userId, quota, nil)
+		if err := creditTopUpQuota(tx, userId, quota, nil); err != nil {
+			return err
+		}
+		rebateResult, err = grantInviteRechargeRebateTx(tx, &user, isFirstRecharge, quota, int64(redemption.Id))
+		return err
 	})
 	if err != nil {
 		common.SysError(common.LogText("redemption failed: %s", err.Error()))
@@ -280,6 +293,7 @@ func Redeem(key string, userId int) (quota int, err error) {
 	}
 	syncCreditUserQuotaCache(userId, quota, common.LogText("redemption"))
 	RecordLog(userId, LogTypeTopup, common.NewMessage("Topped up {{quota}} with a redemption code, code ID {{id}}", map[string]any{"quota": logger.FormatQuota(quota), "id": redemption.Id}))
+	recordInviteRechargeRebateLog(rebateResult, quota, 0)
 	return quota, nil
 }
 

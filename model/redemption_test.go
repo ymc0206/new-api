@@ -471,7 +471,7 @@ func TestRandomRedemptionDatabaseMatrix(t *testing.T) {
 				common.QuotaPerUnit = 100
 				operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeCNY
 				operation_setting.USDExchangeRate = 2
-				tables := []any{&RedemptionBatchClaim{}, &Redemption{}, &User{}, &Log{}}
+				tables := []any{&RedemptionBatchClaim{}, &Redemption{}, &User{}, &Log{}, &AffiliateReward{}, &TopUp{}, &BillingTransaction{}}
 				t.Cleanup(func() {
 					assert.NoError(t, db.Migrator().DropTable(tables...))
 					assert.NoError(t, sqlDB.Close())
@@ -500,7 +500,7 @@ func TestRandomRedemptionDatabaseMatrix(t *testing.T) {
 				for range 2 {
 					require.NoError(t, db.AutoMigrate(&Redemption{}, &RedemptionBatchClaim{}))
 				}
-				require.NoError(t, db.AutoMigrate(&User{}, &Log{}))
+				require.NoError(t, db.AutoMigrate(&User{}, &Log{}, &AffiliateReward{}, &TopUp{}, &BillingTransaction{}))
 				if upgrade {
 					var existing Redemption
 					require.NoError(t, db.First(&existing, 90).Error)
