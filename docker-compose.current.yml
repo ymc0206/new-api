@@ -3,7 +3,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: mienvirtuoso/new-api:latest
+    image: ghcr.io/ymc0206/new-api:latest
     container_name: new-api
     restart: always
     # Allow the application to finish active SSE requests before Docker sends SIGKILL.

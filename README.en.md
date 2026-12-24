@@ -1,3 +1,7 @@
+[![Xingsuan ZC API · New API](assets/xingsuan-banner.svg)](https://api.xingsuanzc.top)
+
+This is the Xingsuan-maintained New API fork. Visit [Xingsuan ZC API](https://api.xingsuanzc.top), the [image workspace](https://image.xingsuanzc.top), or the [Xingsuan repository](https://github.com/ymc0206/new-api). The original New API attribution and license are preserved below.
+
 <div align="center">
 
 ![new-api](/web/public/logo.png)
@@ -164,7 +168,7 @@ This README describes the current source tree. Check the release notes for the v
 
 <a id="quick-start"></a>
 
-> The quick-start, Compose, and extension development commands below are upstream reference examples. For this fork, follow the [fork deployment guide](./README.md#本项目生产部署): use `mienvirtuoso/new-api` with external PostgreSQL and Redis. For daily development, use host processes via `scripts/dev-local.sh start` (frontend port 3002), not the application-container development examples below.
+> The quick-start, Compose, and extension development commands below are upstream reference examples. For the Xingsuan fork, follow the [deployment guide](./README.md#production) and use `ghcr.io/ymc0206/new-api` with external PostgreSQL and Redis. For daily development, use host processes via `scripts/dev-local.sh start` with the frontend on port 3002.
 
 ## Quick start
 

@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="420" viewBox="0 0 1600 420" fill="none" role="img" aria-labelledby="title desc">
+  <title id="title">星算ZC API · New API</title>
+  <desc id="desc">星算多模型 API 中转站，api.xingsuanzc.top</desc>
+  <defs>
+    <linearGradient id="background" x1="0" y1="0" x2="1600" y2="420" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#080F26"/>
+      <stop offset=".55" stop-color="#111E3F"/>
+      <stop offset="1" stop-color="#0B2837"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="110" y1="92" x2="1450" y2="350" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#73E8E2"/>
+      <stop offset="1" stop-color="#A9B9FF"/>
+    </linearGradient>
+    <radialGradient id="glow">
+      <stop stop-color="#1E7690" stop-opacity=".3"/>
+      <stop offset="1" stop-color="#1E7690" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid" width="56" height="56" patternUnits="userSpaceOnUse">
+      <path d="M56 0H0V56" stroke="#8BBBC9" stroke-opacity=".055"/>
+    </pattern>
+  </defs>
+  <rect width="1600" height="420" rx="24" fill="url(#background)"/>
+  <rect width="1600" height="420" rx="24" fill="url(#grid)"/>
+  <ellipse cx="1250" cy="180" rx="430" ry="320" fill="url(#glow)"/>
+  <rect x="1" y="1" width="1598" height="418" rx="23" stroke="#6998B5" stroke-opacity=".2"/>
+  <g transform="translate(100 91)">
+    <rect width="64" height="64" rx="19" fill="#74E7E0" fill-opacity=".1" stroke="#74E7E0" stroke-opacity=".35"/>
+    <path d="M32 11L37.7 26.3L53 32L37.7 37.7L32 53L26.3 37.7L11 32L26.3 26.3Z" fill="url(#accent)"/>
+  </g>
+  <g font-family="'Microsoft YaHei', 'PingFang SC', 'Noto Sans CJK SC', Arial, sans-serif">
+    <text x="190" y="136" fill="#93E9E3" font-size="21" font-weight="600" letter-spacing="4">XINGSUAN · NEW API</text>
+    <text x="98" y="238" fill="#F4F8FF" font-size="72" font-weight="700">星算ZC API</text>
+    <text x="102" y="289" fill="#B8C9DD" font-size="27" letter-spacing="3">多模型 API 中转站</text>
+    <text x="104" y="355" fill="#77E4DF" font-size="23">api.xingsuanzc.top</text>
+    <text x="1485" y="356" text-anchor="end" fill="#9FB8CC" font-size="17" letter-spacing="2">OPENAI / CLAUDE / GEMINI</text>
+  </g>
+  <g transform="translate(1235 190)">
+    <ellipse rx="151" ry="93" transform="rotate(-24)" stroke="#7CE7E0" stroke-opacity=".25"/>
+    <ellipse rx="151" ry="93" transform="rotate(36)" stroke="#A0B4FF" stroke-opacity=".2"/>
+    <ellipse rx="151" ry="93" transform="rotate(96)" stroke="#7CE7E0" stroke-opacity=".13"/>
+    <circle r="49" fill="#7CE7E0" fill-opacity=".06" stroke="#9ADDDC" stroke-opacity=".35"/>
+    <path d="M0 -26L7 -7L26 0L7 7L0 26L-7 7L-26 0L-7 -7Z" fill="#9CEEE6"/>
+    <circle cx="126" cy="-82" r="6" fill="#8EE8E1"/>
+    <circle cx="-109" cy="-86" r="4" fill="#B4BFFE"/>
+    <circle cx="-20" cy="145" r="5" fill="#8EE8E1"/>
+  </g>
+</svg>

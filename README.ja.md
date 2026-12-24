@@ -1,3 +1,7 @@
+[![星算ZC API · New API](assets/xingsuan-banner.svg)](https://api.xingsuanzc.top)
+
+この New API フォークは星算が保守しています。[星算ZC API](https://api.xingsuanzc.top)、[画像ワークスペース](https://image.xingsuanzc.top)、[星算リポジトリ](https://github.com/ymc0206/new-api)をご利用ください。元の New API の著作者表示とライセンスは以下に保持しています。
+
 <div align="center">
 
 ![new-api](/web/public/logo.png)
@@ -145,7 +149,7 @@ New API は、アプリケーション、Agent、チーム向けのセルフホ�
 
 <a id="quick-start"></a>
 
-> 以下のクイックスタート、Compose、拡張開発のコマンドは上流プロジェクトの参考例です。このフォークでは[デプロイガイド](./README.md#本项目生产部署)に従い、`mienvirtuoso/new-api` と外部の PostgreSQL・Redis を使用してください。日常開発は `scripts/dev-local.sh start` でホスト上のプロセスを起動します（フロントエンドはポート 3002）。以下のアプリコンテナによる開発例は使用しません。
+> 以下のコマンドは上流プロジェクトの参考例です。星算フォークでは[デプロイガイド](./README.md#production)に従い、`ghcr.io/ymc0206/new-api` と外部の PostgreSQL・Redis を使用してください。日常開発は `scripts/dev-local.sh start` でホスト上のプロセスを起動します。フロントエンドのポートは 3002 です。
 
 ## クイックスタート
 

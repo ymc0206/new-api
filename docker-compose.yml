@@ -1,4 +1,4 @@
-# Production compose for the MIEnchating/new-api fork.
+# Production compose for the Xingsuan New API fork.
 # PostgreSQL, Redis, and the reverse proxy are existing services on the nginx
 # network; this file only manages the application container.
 services:
@@ -6,7 +6,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: mienvirtuoso/new-api:latest
+    image: ghcr.io/ymc0206/new-api:latest
     container_name: new-api
     restart: always
     # Allow the application to finish active SSE requests before Docker sends SIGKILL.

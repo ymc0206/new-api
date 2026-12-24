@@ -1,3 +1,7 @@
+[![星算ZC API · New API](assets/xingsuan-banner.svg)](https://api.xingsuanzc.top)
+
+本分支由星算维护。访问[星算中转站](https://api.xingsuanzc.top)、[星算生图工作台](https://image.xingsuanzc.top)或[星算源码仓库](https://github.com/ymc0206/new-api)。下方保留 New API 原项目介绍、作者署名及许可证。
+
 <div align="center">
 
 ![new-api](/web/public/logo.png)
@@ -63,7 +67,7 @@ New API 是面向应用、Agent 和团队的自托管 AI 网关。将不同厂�
 你可以用它为团队分配已授权的模型资源，在切换上游时减少客户端改动，或搭建自己的多模型服务。支持接入 OpenAI、Anthropic、Google Gemini、Azure OpenAI、AWS Bedrock、Vertex AI、DeepSeek、通义千问及其他兼容服务。
 
 > [!NOTE]
-> 本仓库是基于 [QuantumNous/new-api](https://github.com/QuantumNous/new-api) 的二次开发版本。生产环境使用当前源码构建，构建过程由 Bun 生成前端静态文件、Go 编译后端，最终产物标记为 `mienvirtuoso/new-api:latest`。不要使用上游镜像启动本仓库的生产服务。
+> 本仓库是基于 [QuantumNous/new-api](https://github.com/QuantumNous/new-api) 的星算二次开发版本。生产环境使用当前源码构建，构建过程由 Bun 生成前端静态文件、Go 编译后端。星算发布镜像为 `ghcr.io/ymc0206/new-api:latest`，生产部署可指定已验证的版本标签。
 >
 > 本仓库的生产部署入口是 `docker-compose.current.yml`：
 >
@@ -188,7 +192,7 @@ scripts/dev-local.sh start
 
 <a id="quick-start"></a>
 
-> 以下快速开始、Compose 和扩展开发命令为上游参考。本二开版本的生产入口与宿主机开发步骤见 [本项目 README](./README.md#本项目生产部署)：生产镜像为 `mienvirtuoso/new-api`，数据库和 Redis 是外部服务；日常开发使用 `scripts/dev-local.sh start`（前端端口 3002），不使用下文的应用容器开发示例。
+> 以下快速开始、Compose 和扩展开发命令为上游参考。星算版本的生产入口与宿主机开发步骤见[本项目 README](./README.md#production)。发布镜像为 `ghcr.io/ymc0206/new-api`，数据库和 Redis 使用外部服务。日常开发使用 `scripts/dev-local.sh start`，前端端口为 3002。
 
 ## 快速开始
 

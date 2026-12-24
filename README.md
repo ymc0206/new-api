@@ -1,17 +1,22 @@
-[![云棉 New API · 多模型 API 网关](assets/yunmian-banner.jpg)](https://yunmian.tech)
+[![星算ZC API · New API 多模型网关](assets/xingsuan-banner.svg)](https://api.xingsuanzc.top)
 
 <p align="center">
-  <a href="https://yunmian.tech"><strong>项目官网</strong></a> ·
-  <a href="https://yunmian.tech/pricing">模型广场</a> ·
-  <a href="https://yunmian.tech/site-status">站点状态</a> ·
-  <a href="https://github.com/MIEnchating/new-api">项目仓库</a>
+  <a href="https://api.xingsuanzc.top"><strong>星算中转站</strong></a> ·
+  <a href="https://api.xingsuanzc.top/pricing">模型广场</a> ·
+  <a href="https://api.xingsuanzc.top/site-status">站点状态</a> ·
+  <a href="https://image.xingsuanzc.top">生图工作台</a> ·
+  <a href="https://github.com/ymc0206/new-api">星算源码</a>
 </p>
 
-# MIEnchating New API
+<a id="xingsuan-new-api"></a>
 
-云棉将 OpenAI、Claude、Gemini 等模型接入同一个网关。团队可以为不同应用分配密钥和额度，在一处查看调用记录。只要模型名和协议保持一致，管理员切换上游时，开发者就不用逐个修改客户端。
+# 星算ZC API · New API
+
+星算ZC API 提供统一的多模型 API 接入，支持 OpenAI、Claude、Gemini 等模型协议，以及渠道管理、API 密钥、分组、用量查询和计费管理。客户可使用本站密钥接入兼容的客户端，也可通过星算生图工作台使用图片模型。
 
 本项目基于 [QuantumNous/new-api](https://github.com/QuantumNous/new-api) 进行二次开发，保留上游的网关、用户、计费、渠道和模型管理能力，并独立维护本项目的功能、部署配置和生产镜像。
+
+本仓库由星算维护，保留官方项目及衍生分支的 Git 提交历史、作者署名和许可证。默认维护分支为 `xingsuan`，发布镜像为 `ghcr.io/ymc0206/new-api`。站长微信为 `y2542374252`。
 
 | 我想做什么 | 从这里开始 |
 | --- | --- |
@@ -66,13 +71,13 @@
 
 ## 发出第一条请求
 
-1. 打开[模型广场](https://yunmian.tech/pricing)，选一个支持聊天的模型，记下完整模型 ID 和可用分组。
-2. 打开 [API 密钥](https://yunmian.tech/keys)，创建密钥并选择能使用该模型的分组。确认账户有可用额度或有效订阅。
+1. 打开[星算模型广场](https://api.xingsuanzc.top/pricing)，选一个支持聊天的模型，记下完整模型 ID 和可用分组。
+2. 打开[星算 API 密钥](https://api.xingsuanzc.top/keys)，创建密钥并选择能使用该模型的分组。确认账户有可用额度或有效订阅。
 3. 在兼容 OpenAI 的客户端填写下表。自建用户将域名换成自己的网关地址。
 
 | 客户端字段 | 填写内容 |
 | --- | --- |
-| Base URL | `https://yunmian.tech/v1` |
+| Base URL | `https://api.xingsuanzc.top/v1` |
 | API Key | 在本站创建的 API 密钥。上游密钥只保存在管理员配置的渠道中 |
 | Model | 当前密钥有权访问的完整模型 ID，保留原有大小写和前缀 |
 
@@ -81,7 +86,7 @@
 以下示例使用 Bash 和 curl。在同一个终端中执行，输入密钥时不会回显。先查当前密钥能访问的模型，再从返回的 `data` 数组中选择一个支持 Chat Completions 的 `id`。
 
 ```bash
-BASE_URL="https://yunmian.tech/v1"
+BASE_URL="https://api.xingsuanzc.top/v1"
 read -rsp 'API Key > ' NEW_API_KEY
 echo
 
@@ -112,7 +117,7 @@ from getpass import getpass
 from openai import OpenAI
 
 client = OpenAI(
-    base_url="https://yunmian.tech/v1",
+    base_url="https://api.xingsuanzc.top/v1",
     api_key=os.getenv("NEW_API_KEY") or getpass("API Key > "),
 )
 
@@ -204,7 +209,7 @@ print()
 在有 Docker Compose v2 的服务器上执行。以下命令假设是首次部署，宿主机上的 `3000` 端口未被占用。
 
 ```bash
-git clone https://github.com/MIEnchating/new-api.git
+git clone --branch xingsuan https://github.com/ymc0206/new-api.git
 cd new-api
 docker network inspect nginx --format '{{.Name}}' || docker network create nginx
 mkdir -p /root/newapi/data /root/newapi/logs
@@ -238,16 +243,16 @@ SESSION_COOKIE_TRUSTED_URL=https://console.example.com
 <details>
 <summary><strong>多子域共享登录</strong></summary>
 
-仅在这些子域全部由你管理、且确实需要共享登录时设置根域 Cookie。下面是本站的配置示例。
+仅在这些子域全部由你管理、且确实需要共享登录时设置根域 Cookie。下面使用星算域名说明配置格式，实际可信来源应按各服务的登录需求填写。
 
 ```dotenv
 SESSION_COOKIE_SECURE=true
-SESSION_COOKIE_TRUSTED_URL=https://yunmian.tech,https://www.yunmian.tech
-SESSION_COOKIE_DOMAIN=yunmian.tech
+SESSION_COOKIE_TRUSTED_URL=https://api.xingsuanzc.top,https://image.xingsuanzc.top
+SESSION_COOKIE_DOMAIN=xingsuanzc.top
 USER_AUTH_CACHE_TTL_SECONDS=3
 ```
 
-`SESSION_COOKIE_DOMAIN` 填写根域名，不填写通配符，例如使用 `yunmian.tech`，不要使用 `*.yunmian.tech`。
+`SESSION_COOKIE_DOMAIN` 填写根域名，例如 `xingsuanzc.top`。该示例仅用于需要共享登录且全部由自己管理的子域。
 
 可信来源按协议、域名和端口精确匹配，多个来源用英文逗号隔开，不加路径。切换共享域后如果浏览器仍发送旧的同名 Cookie，清除相关域名的旧 Cookie 后重新登录。OAuth 和支付回调还需要单独核对系统设置中的服务器地址及可信站点。详见[认证与会话指南](docs/authentication.md)。
 
@@ -255,7 +260,7 @@ USER_AUTH_CACHE_TTL_SECONDS=3
 
 ### 3. 启动并检查
 
-默认使用发布镜像 `mienvirtuoso/new-api:latest`。需要包含尚未发布的源码变更时，将 `docker compose pull new-api` 换成 `docker compose build --pull new-api`。
+默认使用星算发布镜像 `ghcr.io/ymc0206/new-api:latest`。生产部署可固定到已验证的版本标签，例如 `ghcr.io/ymc0206/new-api:v2026.12.24-2`。需要包含尚未发布的源码变更时，将 `docker compose pull new-api` 换成 `docker compose build --pull new-api`。
 
 ```bash
 docker compose config --quiet
@@ -314,7 +319,7 @@ curl --fail-with-body -sS http://127.0.0.1:3000/api/status
 **终端一 · 获取源码并启动后端**
 
 ```bash
-git clone https://github.com/MIEnchating/new-api.git
+git clone --branch xingsuan https://github.com/ymc0206/new-api.git
 cd new-api
 (cd web && bun install --frozen-lockfile && bun run build)
 if [ ! -f .env ]; then
@@ -539,7 +544,7 @@ This README describes the current source tree. Check the release notes for the v
 
 <a id="quick-start"></a>
 
-> 以下快速开始、Compose 和扩展开发命令为上游参考。本项目生产部署使用 [本项目生产部署](#本项目生产部署) 所述的 `mienvirtuoso/new-api` 镜像及外部 PostgreSQL、Redis；日常开发使用 `scripts/dev-local.sh start`（前端端口 3002），不使用下文的应用容器开发示例。
+> 以下快速开始、Compose 和扩展开发命令为上游参考。星算版本的生产部署参阅[本项目生产部署](#production)，使用 `ghcr.io/ymc0206/new-api` 镜像及外部 PostgreSQL、Redis。日常开发使用 `scripts/dev-local.sh start` 启动宿主机进程，前端端口为 3002。
 
 ## Quick start
 
@@ -743,4 +748,4 @@ If this project is helpful to you, welcome to give us a ⭐️ Star！
 
 </details>
 
-[返回顶部](#mienchating-new-api)
+[返回顶部](#xingsuan-new-api)

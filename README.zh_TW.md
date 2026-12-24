@@ -1,3 +1,7 @@
+[![星算ZC API · New API](assets/xingsuan-banner.svg)](https://api.xingsuanzc.top)
+
+本分支由星算維護。訪問[星算中轉站](https://api.xingsuanzc.top)、[星算生圖工作台](https://image.xingsuanzc.top)或[星算原始碼倉庫](https://github.com/ymc0206/new-api)。下方保留 New API 原專案介紹、作者署名及授權條款。
+
 <div align="center">
 
 ![new-api](/web/public/logo.png)
@@ -144,7 +148,7 @@ New API 是面向應用程式、Agent 和團隊的自託管 AI 閘道。將不�
 
 <a id="quick-start"></a>
 
-> 以下快速開始、Compose 與擴充開發指令為上游參考。本分支的正式部署請依照[部署指南](./README.md#本项目生产部署)，使用 `mienvirtuoso/new-api` 映像及外部 PostgreSQL、Redis。日常開發使用 `scripts/dev-local.sh start` 啟動主機程序（前端連接埠 3002），不使用下方的應用程式容器開發範例。
+> 以下快速開始、Compose 與擴充開發指令為上游參考。星算版本的正式部署請依照[部署指南](./README.md#production)，使用 `ghcr.io/ymc0206/new-api` 映像及外部 PostgreSQL、Redis。日常開發使用 `scripts/dev-local.sh start` 啟動主機程序，前端連接埠為 3002。
 
 ## 快速開始
 
