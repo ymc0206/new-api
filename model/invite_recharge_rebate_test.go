@@ -210,7 +210,7 @@ func TestInviteRechargeRebateAcrossDatabases(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, 100, getInviteRebateUser(t, 1).AffQuota)
 			})
-			for _, history := range []string{"admin", "redemption", "deleted_redemption", "online", "legacy_reward"} {
+			for _, history := range []string{"admin", "redemption", "deleted_redemption", "online", "credited_only", "legacy_reward"} {
 				t.Run("history_"+history, func(t *testing.T) {
 					setupRechargeSourceFixture(t)
 					switch history {
@@ -223,6 +223,12 @@ func TestInviteRechargeRebateAcrossDatabases(t *testing.T) {
 						}
 					case "online":
 						require.NoError(t, DB.Model(&TopUp{}).Where("trade_no = ?", "recharge-online").Update("status", common.TopUpStatusSuccess).Error)
+					case "credited_only":
+						result := DB.Model(&TopUp{}).Where("trade_no = ?", "recharge-online").Updates(map[string]any{
+							"status": common.TopUpStatusSuccess, "amount": 0, "credit_quota": 125,
+						})
+						require.NoError(t, result.Error)
+						require.EqualValues(t, 1, result.RowsAffected)
 					case "legacy_reward":
 						require.NoError(t, DB.Create(&AffiliateReward{EventKey: "first-topup:998", InviterId: 1, InviteeId: 2, Type: AffiliateRewardTypeFirstTopUp, Quota: 70, SourceId: 998}).Error)
 					}

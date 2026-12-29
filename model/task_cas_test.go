@@ -157,6 +157,7 @@ func TestMain(m *testing.M) {
 		&QuotaData{},
 		&Ability{},
 		&TopUp{},
+		&Redemption{},
 		&BillingTransaction{},
 		&AffiliateReward{},
 		&PendingAffiliateUsageReward{},
@@ -201,6 +202,7 @@ func truncateTables(t *testing.T) {
 		DB.Exec("DELETE FROM quota_data")
 		DB.Exec("DELETE FROM abilities")
 		DB.Exec("DELETE FROM top_ups")
+		DB.Exec("DELETE FROM redemptions")
 		DB.Exec("DELETE FROM billing_transactions")
 		DB.Exec("DELETE FROM affiliate_rewards")
 		DB.Exec("DELETE FROM pending_affiliate_usage_rewards")

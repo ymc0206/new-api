@@ -291,6 +291,8 @@ func TestIntelligenceMonitorDatabase(t *testing.T) {
 			w.Header().Set("Content-Type", "text/event-stream")
 			text, _ := common.Marshal(output)
 			fmt.Fprintf(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":%s}\n\n", text)
+			// Deliver the delta as a separate SSE frame before the terminal event.
+			w.(http.Flusher).Flush()
 			switch responseTerminal.Load().(string) {
 			case "response.completed":
 				fmt.Fprintf(w, "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":%s}]}],\"usage\":{\"input_tokens\":10,\"output_tokens\":20,\"total_tokens\":30}}}\n\n", text)
