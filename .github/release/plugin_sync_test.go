@@ -70,8 +70,30 @@ var forkSources = map[string]struct{ upstream, local string }{
 		"1911396fb21b79803824f87e687caabb5d3d22133bdcdc66eadab61126f737b9",
 	},
 	"v1.md": {
-		"f6076f2f9ffcca6958e0c152c48bf0be54fabb470305bcd5446d498955f6fb5a",
-		"6163ae772a5fd2ed67e47420feb5dd67418d5a27abb8fbb65f1d6fa88abab9ec",
+		"e802a62dba5f6d94b856b99778e379f2ddc49229cc87419825a5afa52ba363c6",
+		"502da21e89ad5bf1f52af8674286e117b8892d43c368ea3bac867869240e855e",
+	},
+}
+
+// Marketplace 18cb3a3 still serves the exact parents of upstream 159636f1d
+// (Google) and 96fbc6bb1 (API contract). Require both ends of each transition.
+// Once published, the normal equality checks apply without a second CI edit.
+var marketplaceLag = map[string]struct{ previous, current string }{
+	"google": {
+		"deb68290adbda09cf98314260df661439e35d8bd912ec42cd475dab714d00179",
+		"bec683ebb55bc16a40511ab50cd59118414aa06744546ab52cc228d900566cd8",
+	},
+	"v1.md": {
+		"78dc783173b86ad6594ab049d56c6414bef1e9e02de787f45cf40d231fd1e72a",
+		"e802a62dba5f6d94b856b99778e379f2ddc49229cc87419825a5afa52ba363c6",
+	},
+	"v1.d.ts": {
+		"be241caee7ca365724d78e4eb4924eb0669c32747561545362a18cef90a3ca45",
+		"4842cf0259315ee5c2073e3d1d1e6450f9408ff46d343d117bddf40a583aa0af",
+	},
+	"v1.schema.json": {
+		"56c11235ee261d48f68639b3d0d2951c697e2820144d155d9d56b613bb31e80d",
+		"4977fff0df6dfd890d51b1dc6f6e9728bef9f24dca58cdd7d1696cffe18f0a84",
 	},
 }
 
@@ -79,12 +101,16 @@ func checkPublishedSource(t *testing.T, key string, source, published []byte) {
 	t.Helper()
 	local := fmt.Sprintf("%x", sha256.Sum256(source))
 	remote := fmt.Sprintf("%x", sha256.Sum256(published))
+	expected := local
 	if pair, ok := forkSources[key]; ok {
-		assert.Equal(t, pair.upstream, remote, "marketplace source changed for %s", key)
 		assert.Equal(t, pair.local, local, "fork source changed for %s", key)
+		expected = pair.upstream
+	}
+	if lag, ok := marketplaceLag[key]; ok && expected == lag.current && remote == lag.previous {
+		t.Logf("verified pending marketplace sync for %s", key)
 		return
 	}
-	assert.Equal(t, local, remote, "sync %s with the marketplace", key)
+	assert.Equal(t, expected, remote, "sync %s with the marketplace", key)
 }
 
 func TestPluginSync(t *testing.T) {

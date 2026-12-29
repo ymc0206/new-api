@@ -159,10 +159,25 @@ print()
 
 群内 @ 机器人发送 `菜单` 即可查看按钮。查询公开信息无需绑定，账号操作需要先完成对应的私聊或群聊绑定。
 
+在群里只 @ 机器人、打招呼或道谢时，机器人会直接接话。启用 AI 对话后，遇到需要查询或分析的问题，机器人会先简短回应，再结合上下文回答。比如问 `分组 怎么选` 会由 AI 解答，发送 `分组状态 default` 会直接返回统计结果。菜单、抽奖、签到、绑定和带请求 ID 的查错由后端直接处理。多行解答使用 Markdown，先给结论，再列建议。普通问答不附网站链接，明确索要地址时才提供。QQ 明确拒绝富文本时会改发纯文本。全站用户统计、后台设置和他人记录不在查询范围内。
+
+启用聊天后，图文提问会发送给所选内置或外接模型的服务商。请先遮住密钥和个人信息。模型只能请求复查本人的错误、查询指定公开分组、全部公开分组或指定模型的各公开分组状态。服务端逐次检查群、成员、指令开关和可见范围，不接受模型指定用户或请求 ID。
+
+启用 AI 对话后，在群内 @ 机器人说 `分组`、`分组状态` 或 `状态` 就能看总览。直接发 `gpt-6.3` 可查对应模型在各公开分组的状态。简称匹配多个版本时，@ 机器人回复序号或完整模型名即可选择。接着问 `延迟呢` 或 `缓存率呢` 会重新查询刚才的对象。复杂问题由 AI 结合上下文理解，查询范围仍由后端校验。
+
+上下文按机器人、群和成员隔离，单个后端实例在内存中最多保留最近 6 轮短对话，闲置 15 分钟后失效。图片和原始日志不进入历史。请求 ID 仅作本机短时复查引用，每次查询都会重新校验账号绑定。群内 @ 机器人发送 `清空上下文` 可清除自己的记录。
+
 | 发送内容 | 机器人响应 |
 | --- | --- |
-| `状态` 或 `状态 分组名` | 近一小时的分组成功率、请求量和最近请求色条。无样本的分组单独列出 |
+| `状态` | 近 30 分钟的分组可用率、每分钟的状态色条、本小时缓存命中率和平均延迟。优先展示可用率较低的分组，最多展示 16 个 |
+| `状态 分组名` 或 `分组状态 分组名` | 每个公开模型一行，展示近 30 分钟的可用率和分钟时间轴，以及本小时的缓存命中率、平均延迟。每页 12 个模型，发送 `状态 分组名 2` 翻页。没有公开模型时仅展示分组汇总 |
+| `状态 完整模型名` 或 `模型状态 完整模型名` | 只有一个公开分组时展示该模型的详情卡。多个分组时按近 30 分钟可用率从高到低排列，同分时优先显示本小时平均延迟更低的分组。模型和分组同名时用 `模型状态` 指定模型 |
+| `分组 分组名` | 查看公开说明、倍率和支持的模型数量。也可以发 `分组 完整模型名` 查询该模型的分组状态 |
 | `模型 关键词` 或 `价格 完整模型名` | 查询站点对访客公开的模型或价格 |
+| 群内 @ 机器人，附图提问 | 由配置的聊天模型直接理解图片。需要支持图片输入的模型，每次最多 4 张，合计不超过 6 MiB |
+| `全部分组状态` | 本小时的可用率（请求成功率）、平均延迟和缓存命中率。缓存以读取的缓存 Token 占输入 Token 的比例统计，无数据时显示 `—` |
+| `报错 429` | 优先由 AI 解释原因和排查步骤，未启用 AI 或模型服务不可用时返回通用建议，无需绑定 |
+| `查错 请求ID` | 仅核对本群已绑定账号最近 24 小时的本人错误记录 |
 | 私聊发送 `绑定` | 选择私聊或群聊，补上用户名后发送，按提示到网站「个人设置」确认 |
 | `余额`、`签到`、`抽奖 3` | 对已绑定账号执行相应操作，具体取决于站点开关和可用次数 |
 
@@ -171,7 +186,15 @@ print()
 
 ![QQ 群状态卡片，展示成功、慢请求、失败和无样本四种情况](assets/screenshots/qq-status.zh-CN.png)
 
-图中为模拟请求。绿色表示成功，黄色表示耗时至少 10 秒的成功请求，红色表示失败。图片发送失败时，机器人会改发文字摘要。
+发送 `状态 claude` 可查看该分组中每个公开模型的状态。
+
+![QQ 单组状态卡片，展示可用率、缓存率、平均延迟与分钟时间轴](assets/screenshots/qq-group-status.zh-CN.png)
+
+发送 `状态 claude-sonnet-4-5`，如果只有一个公开分组，卡片只展示该模型在这个分组的指标。
+
+![QQ 单模型单分组状态卡片](assets/screenshots/qq-model-status.zh-CN.png)
+
+图中为模拟数据。色条从左到右每格代表一分钟，取该分钟最差的状态。绿色表示成功，黄色表示耗时至少 10 秒的成功请求，红色表示失败，灰色表示无数据。缓存率缺失时显示 `—`。机器人状态接口不返回调用次数或逐条请求记录。图片发送失败时，机器人会改发文字摘要。
 
 </details>
 
@@ -181,9 +204,11 @@ print()
 1. 在「系统设置 → 运维 → QQ 机器人」填写 AppID 和 AppSecret，启用并保存。配置持久化依赖固定的 `CRYPTO_SECRET` 或 `SESSION_SECRET`。
 2. 在 [QQ 开放平台](https://q.qq.com/) 将回调设为自己站点的 `https://你的域名/api/qqbot/webhook`。订阅 `GROUP_AT_MESSAGE_CREATE` 接收群内提及，订阅 `C2C_MESSAGE_CREATE` 接收私聊。
 3. 邀请机器人入群并 @ 一次。在「管理」里给识别到的群设置备注，选中「允许的 QQ 群」并保存。需要故障提醒时，再选择通知群。
-4. 如需自动审批，将机器人设为群管理员，订阅 `GROUP_JOIN_REQUEST`，在后台选择自动审批的群。将 QQ 群设置为回答问题后由管理员审核，只设置一个问题 `网站用户名`。
+4. 如需自动审批，将机器人设为群管理员，订阅 `GROUP_JOIN_REQUEST`，在后台选择自动审批的群。将 QQ 群设置为回答问题后由管理员审核，只设置一个问题「网站用户名」或「站点用户名」。
+5. 如需 AI 对话，在「内置」模式下选择有额度上限且余额充足的专用 API 密钥，再选择模型。分组和路由策略沿用密钥配置。选择「外接」时填写服务地址、密钥和模型。两种方式的「推理强度」均可选低、中、高，默认低。
+6. 需要识别自然语言留言时，在「通用设置 → QQ 群管理」打开「AI 辅助入群审核」并保存。开关默认关闭，对所有自动审批群生效。常规答案先在本站核验。未匹配的留言可能在替换可识别的账号信息后发送给对话模型服务商，并产生模型费用。模型仅分类，本站核验原文中的账号并选择拒绝提示。AI 超时或异常时沿用原规则。
 
-**请注意**，申请人填写有效的网站用户名即可通过，填错会收到拒绝理由。用户名无法证明账号归属，入群也不会自动绑定账号。对成员身份有严格要求的群应保留人工审核。
+申请人可填写网站用户名，或填写同一正常账号的注册邮箱和用户 ID，例如 `alice@example.com ID：293`。填错会收到拒绝理由。入群不验证账号归属，也不会自动绑定账号。对成员身份有严格要求的群应保留人工审核。
 
 </details>
 
@@ -631,6 +656,8 @@ See the [environment example](./.env.example), [environment reference](https://d
 For production, put the console behind HTTPS and configure your reverse proxy for streaming and WebSocket upgrades. Persist and back up the database and mounted data. Multi-node deployments must share the main database and authentication secrets; separate Redis instances or in-memory rate limiters count limits independently per node. The session guide describes propagation behavior for each topology.
 
 Pin an image version from [Releases](https://github.com/QuantumNous/new-api/releases), review its upgrade notes, and back up before upgrading. The `latest` tag follows published builds and can change; migrations and compatibility must be assessed for your existing installation.
+
+**Existing Compose deployments** need `stop_grace_period: 3m` under the `new-api` service in the local `docker-compose.yml`. Pulling a new image leaves this file unchanged. On the first upgrade, run `docker compose up -d --timeout 180 new-api` to give the old container up to three minutes to finish active requests and write pending batch updates to the database.
 
 <a id="development"></a>
 

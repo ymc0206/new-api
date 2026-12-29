@@ -140,9 +140,16 @@ func TestNodeSyncAppliesAnOptionAnotherNodeWrote(t *testing.T) {
 	// Another node saves a request plugin instance and bumps the topic.
 	instances := `[{"id":"rp_remote","name":"Remote","plugin":"request-filter","enabled":true,"global":true,"groups":[],"models":[],"config":{}}]`
 	require.NoError(t, database.Create(&model.Option{Key: request_plugin_setting.InstancesOption, Value: instances}).Error)
+	var changes []string
+	model.SetCatalogChangeNotifier(func(topic string) { changes = append(changes, topic) })
+	defer model.SetCatalogChangeNotifier(nil)
 	model.BumpSyncTopic(model.SyncTopicOptions)
+	assert.Equal(t, []string{model.SyncTopicOptions}, changes)
 
+	changes = nil
 	require.True(t, syncNodeTopics(context.Background()))
+	require.False(t, syncNodeTopics(context.Background()))
+	assert.Equal(t, []string{model.SyncTopicOptions}, changes)
 	applied := request_plugin_setting.GetInstances()
 	require.Len(t, applied, 1)
 	assert.Equal(t, "rp_remote", applied[0].ID)

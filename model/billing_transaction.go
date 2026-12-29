@@ -382,50 +382,31 @@ func queryOnlineTopups(filter BillingHistoryFilter, limit int) ([]BillingHistory
 	if err := query.Session(&gorm.Session{}).Count(&total).Error; err != nil {
 		return nil, 0, 0, err
 	}
-	type quotaRow struct {
-		Amount          int64
-		Money           float64
-		PaymentProvider string
-	}
-	quotaRows := make([]quotaRow, 0)
+	quotaRows := make([]TopUp, 0)
 	if err := query.Session(&gorm.Session{}).
 		Where("t.status = ?", common.TopUpStatusSuccess).
-		Select("t.amount, t.money, t.payment_provider").
+		Select("t.amount, t.money, t.payment_provider, t.payment_method, t.trade_no, t.credit_quota").
 		Scan(&quotaRows).Error; err != nil {
 		return nil, 0, 0, err
 	}
 	var quotaTotal int64
 	for _, topup := range quotaRows {
-		quotaTotal += int64(calculateTopUpCreditedQuota(topup.PaymentProvider, topup.Amount, topup.Money))
+		quotaTotal += int64(topup.billingQuota())
 	}
 	type row struct {
-		Id                int
-		UserId            int
-		Username          string
-		DisplayName       string
-		Amount            int64
-		Money             float64
-		TradeNo           string
-		PaymentMethod     string
-		PaymentProvider   string
-		CreateTime        int64
-		CompleteTime      int64
-		Status            string
-		InvoiceStatus     int
-		InvoicedAt        int64
-		InvoicedBy        int
-		InvoiceReturnedAt int64
-		InvoiceReturnedBy int
+		TopUp
+		Username    string
+		DisplayName string
 	}
 	rows := make([]row, 0)
 	if err := query.Session(&gorm.Session{}).
-		Select("t.id, t.user_id, COALESCE(u.username, '') AS username, COALESCE(u.display_name, '') AS display_name, t.amount, t.money, t.trade_no, t.payment_method, t.payment_provider, t.create_time, t.complete_time, t.status, COALESCE(t.invoice_status, 0) AS invoice_status, COALESCE(t.invoiced_at, 0) AS invoiced_at, COALESCE(t.invoiced_by, 0) AS invoiced_by, COALESCE(t.invoice_returned_at, 0) AS invoice_returned_at, COALESCE(t.invoice_returned_by, 0) AS invoice_returned_by").
+		Select("t.id, t.user_id, COALESCE(u.username, '') AS username, COALESCE(u.display_name, '') AS display_name, t.amount, t.money, t.credit_quota, t.checkout_money, t.trade_no, t.payment_method, t.payment_provider, t.create_time, t.complete_time, t.status, COALESCE(t.invoice_status, 0) AS invoice_status, COALESCE(t.invoiced_at, 0) AS invoiced_at, COALESCE(t.invoiced_by, 0) AS invoiced_by, COALESCE(t.invoice_returned_at, 0) AS invoice_returned_at, COALESCE(t.invoice_returned_by, 0) AS invoice_returned_by").
 		Order(onlineTopUpBillingTime + " DESC, t.id DESC").Limit(limit).Scan(&rows).Error; err != nil {
 		return nil, 0, 0, err
 	}
 	items := make([]BillingHistoryItem, 0, len(rows))
 	for _, topup := range rows {
-		quota := calculateTopUpCreditedQuota(topup.PaymentProvider, topup.Amount, topup.Money)
+		quota := topup.billingQuota()
 		createdAt := topup.CreateTime
 		if topup.CompleteTime > 0 {
 			createdAt = topup.CompleteTime
@@ -434,7 +415,7 @@ func queryOnlineTopups(filter BillingHistoryFilter, limit int) ([]BillingHistory
 		items = append(items, BillingHistoryItem{
 			Id: fmt.Sprintf("topup:%d", topup.Id), TopUpId: topup.Id, UserId: topup.UserId,
 			Username: topup.Username, DisplayName: topup.DisplayName,
-			Type: BillingTypeOnlineTopup, Quota: quota, Money: topup.Money,
+			Type: BillingTypeOnlineTopup, Quota: quota, Money: topup.PaymentAmount(),
 			Reference: topup.TradeNo, PaymentMethod: topup.PaymentMethod, PaymentProvider: topup.PaymentProvider,
 			Status: topup.Status, CreatedAt: createdAt,
 			InvoiceStatus: &invoiceStatus, InvoicedAt: topup.InvoicedAt,

@@ -124,16 +124,31 @@ func BindQQBotTargetIdentity(token, appID string, identity AuthSessionIdentity, 
 	return err
 }
 
-// QQBotAdmissionEligible checks group eligibility only. A matching name cannot
-// establish an identity claim or authorize actions on the website account.
-func QQBotAdmissionEligible(ctx context.Context, username string) (bool, error) {
+type QQBotAdmission struct {
+	Username string
+	Email    string
+	ID       int
+}
+
+// Admission never claims an identity. An ID must be corroborated and every
+// supplied field must match the same active account.
+func QQBotAdmissionEligible(ctx context.Context, answer QQBotAdmission) (bool, error) {
+	if answer.Username == "" && (answer.ID <= 0 || answer.Email == "") {
+		return false, nil
+	}
+	query := DB.WithContext(ctx).Select("id", "username", "email").Where("status = ?", common.UserStatusEnabled)
+	if answer.ID > 0 {
+		query = query.Where("id = ?", answer.ID)
+	} else {
+		query = query.Where("username = ?", answer.Username)
+	}
 	var user User
-	result := DB.WithContext(ctx).Select("username").
-		Where("username = ? AND status = ?", username, common.UserStatusEnabled).
-		Limit(1).Find(&user)
-	// Some MySQL collations ignore case and accents. Require an exact match
-	// on all databases.
-	return result.RowsAffected == 1 && user.Username == username, result.Error
+	result := query.Limit(1).Find(&user)
+	if result.Error != nil || result.RowsAffected != 1 {
+		return false, result.Error
+	}
+	return (answer.Username == "" || user.Username == answer.Username) &&
+		(answer.Email == "" || NormalizeEmail(user.Email) == answer.Email), nil
 }
 
 func qqBotIdentitySubject(appID, openID string) string {

@@ -51,7 +51,7 @@ interface DetailProps {
 }
 
 function GalleryPlayer(props: { program: AnimationProgram; userId: number }) {
-  const player = useVideoPreview(props.program, false)
+  const player = useVideoPreview(props.program, false, 'gallery')
   return (
     <StudioPlayer
       key={player.videoUrl ?? player.sandboxKey}

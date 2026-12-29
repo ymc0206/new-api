@@ -58,9 +58,9 @@ export function useNotifications() {
   // Notification store
   const {
     lastReadNotice,
+    readAnnouncementKeys,
     markNoticeRead,
     markAnnouncementsRead,
-    readAnnouncementKeys,
     dismissedPopups,
     dismissPopups,
     closedUntilDate,

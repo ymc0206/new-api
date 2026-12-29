@@ -18,9 +18,11 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/internal/testdb"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
@@ -791,6 +793,53 @@ func TestAddTokenRequiresGroup(t *testing.T) {
 	if !strings.Contains(response.Message, "请选择分组") {
 		t.Fatalf("expected group validation message, got %q", response.Message)
 	}
+}
+
+func TestTokenExplicitFollowUserGroup(t *testing.T) {
+	configureTokenAutoGroupsTest(t, "5", `["default","vip"]`)
+	user := setupTokenAutoGroupsControllerTest(t)
+	body := baseAutoTokenRequest("follow")
+	body["follow_user_group"] = true
+	ctx, recorder := newAuthenticatedContext(t, http.MethodPost, "/api/token/", body, user.Id)
+	AddToken(ctx)
+	require.False(t, decodeAPIResponse(t, recorder).Success, "cannot also select auto")
+
+	body["group"] = ""
+	ctx, recorder = newAuthenticatedContext(t, http.MethodPost, "/api/token/", body, user.Id)
+	AddToken(ctx)
+	require.True(t, decodeAPIResponse(t, recorder).Success)
+	var saved model.Token
+	require.NoError(t, model.DB.Where("name = ?", "follow").First(&saved).Error)
+	assert.Empty(t, saved.Group)
+	assert.False(t, saved.CrossGroupRetry)
+
+	body["id"] = saved.Id
+	for _, batch := range []bool{false, true} {
+		require.NoError(t, model.DB.Model(&saved).Updates(map[string]any{
+			"group": "auto", "cross_group_retry": true, "auto_groups": `["vip"]`,
+		}).Error)
+		if batch {
+			updates := map[string]any{"group": "", "follow_user_group": true, "auto_groups": []string{}, "cross_group_retry": false, "group_route_config": "", "group_route_sticky": false}
+			ctx, recorder = newAuthenticatedContext(t, http.MethodPut, "/api/token/batch", map[string]any{"ids": []int{saved.Id}, "updates": updates}, user.Id)
+			UpdateTokenBatch(ctx)
+		} else {
+			ctx, recorder = newAuthenticatedContext(t, http.MethodPut, "/api/token/", body, user.Id)
+			UpdateToken(ctx)
+		}
+		response := decodeAPIResponse(t, recorder)
+		require.True(t, response.Success, response.Message)
+		require.NoError(t, model.DB.First(&saved, saved.Id).Error)
+		assert.Empty(t, saved.Group)
+		assert.Empty(t, saved.AutoGroups)
+		assert.False(t, saved.CrossGroupRetry)
+		groups, err := service.TokenModelGroups(&saved, "vip")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"vip"}, groups)
+	}
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"vip":"VIP"}`))
+	ctx, recorder = newAuthenticatedContext(t, http.MethodPut, "/api/token/", body, user.Id)
+	UpdateToken(ctx)
+	assert.False(t, decodeAPIResponse(t, recorder).Success, "cannot select an unavailable account group")
 }
 
 func TestGetTokenKeyRequiresOwnershipAndReturnsFullKey(t *testing.T) {
@@ -1701,4 +1750,136 @@ func verifyRoutingTemplateMigration(t *testing.T, db *gorm.DB) {
 	require.NoError(t, db.First(&persisted, legacy.Id).Error)
 	assert.Equal(t, "persisted-template", persisted.RoutingTemplateID)
 	require.NoError(t, db.Unscoped().Delete(&persisted).Error)
+}
+
+// routingTemplateReleaseToken plus RoutingTemplateID is the tokens table in v2026.12.27.
+type quotaReleaseToken struct {
+	RoutingTemplateReleaseToken routingTemplateReleaseToken `gorm:"embedded"`
+	RoutingTemplateID           string                      `gorm:"type:varchar(64);index"`
+}
+
+func (quotaReleaseToken) TableName() string { return "tokens" }
+
+func TestTokenQuotaResetDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		for _, upgrade := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/upgrade_%t", dialect, upgrade), func(t *testing.T) {
+				oldDB, oldLog := model.DB, model.LOG_DB
+				oldMain, oldLogType, redis := common.MainDatabaseType(), common.LogDatabaseType(), common.RedisEnabled
+				t.Cleanup(func() {
+					model.DB, model.LOG_DB, common.RedisEnabled = oldDB, oldLog, redis
+					common.SetDatabaseTypes(oldMain, oldLogType)
+				})
+				var db *gorm.DB
+				if dialect == "sqlite" {
+					db = openTokenControllerTestDB(t)
+				} else {
+					var managed *bool
+					db, managed = openTokenControllerExternalDB(t, dialect, testdb.IsolatedDSN(t, dialect))
+					*managed = true
+				}
+				if upgrade {
+					require.NoError(t, db.AutoMigrate(&quotaReleaseToken{}))
+					require.NoError(t, db.Create(&quotaReleaseToken{
+						RoutingTemplateReleaseToken: routingTemplateReleaseToken{UserId: 8, Key: "before-reset", Status: 1, RemainQuota: 30, UsedQuota: 70, ExpiredTime: -1},
+						RoutingTemplateID:           "original",
+					}).Error)
+				}
+				for range 2 {
+					require.NoError(t, db.AutoMigrate(&model.Token{}))
+				}
+				if upgrade {
+					var legacy model.Token
+					require.NoError(t, db.First(&legacy).Error)
+					assert.Equal(t, "original", legacy.RoutingTemplateID)
+					assert.Equal(t, 30, legacy.RemainQuota)
+					assert.Equal(t, 70, legacy.UsedQuota)
+					assert.Equal(t, "never", legacy.QuotaResetPeriod)
+					assert.Zero(t, legacy.QuotaNextResetAt)
+					assert.Zero(t, legacy.QuotaLimit)
+					assert.True(t, db.Migrator().HasIndex(&model.Token{}, "RoutingTemplateID"))
+					assert.True(t, db.Migrator().HasIndex(&model.Token{}, "Key"))
+					require.Error(t, db.Create(&model.Token{Key: legacy.Key}).Error)
+				}
+				for _, status := range []int{common.TokenStatusExhausted, common.TokenStatusDisabled, common.TokenStatusExpired} {
+					key := model.Token{UserId: 9, Key: fmt.Sprintf("quota-test-%d", status), Status: status, ExpiredTime: -1, QuotaLimit: 100,
+						QuotaResetPeriod: "weekly", QuotaNextResetAt: 1, UsedQuota: 300}
+					if status == common.TokenStatusExpired {
+						key.ExpiredTime = 1
+					}
+					require.NoError(t, db.Create(&key).Error)
+					row, err := model.GetTokenByIds(key.Id, key.UserId)
+					require.NoError(t, err)
+					assert.Equal(t, 100, row.RemainQuota)
+					assert.Equal(t, 300, row.UsedQuota)
+					require.Greater(t, row.QuotaNextResetAt, time.Now().Unix())
+					assert.Equal(t, time.Monday, time.Unix(row.QuotaNextResetAt, 0).Weekday())
+					if status != common.TokenStatusExhausted {
+						assert.Equal(t, status, row.Status)
+						_, err = model.ValidateUserToken(key.Key)
+						assert.ErrorIs(t, err, model.ErrTokenInvalid)
+						continue
+					}
+					assert.Equal(t, common.TokenStatusEnabled, row.Status)
+					ok, err := model.TryReserveTokenQuota(key.Id, key.Key, 40, false)
+					require.NoError(t, err)
+					require.True(t, ok)
+					second, err := model.ValidateUserToken(key.Key)
+					require.NoError(t, err)
+					assert.Equal(t, 60, second.RemainQuota)
+					assert.Equal(t, 340, second.UsedQuota)
+					assert.Equal(t, row.QuotaNextResetAt, second.QuotaNextResetAt)
+				}
+			})
+		}
+	}
+}
+
+func TestTokenQuotaResetSettings(t *testing.T) {
+	configureTokenAutoGroupsTest(t, "5", `["default","vip"]`)
+	user := setupTokenAutoGroupsControllerTest(t)
+	payload := map[string]any{"name": "bot", "group": "default", "expired_time": -1, "remain_quota": 100, "quota_reset_period": "monthly", "quota_next_reset_at": 1}
+	c, rec := newAuthenticatedContext(t, http.MethodPost, "/api/token/", payload, user.Id)
+	AddToken(c)
+	require.True(t, decodeAPIResponse(t, rec).Success)
+	var key model.Token
+	require.NoError(t, model.DB.First(&key).Error)
+	require.Equal(t, 100, key.QuotaLimit)
+	require.Greater(t, key.QuotaNextResetAt, time.Now().Unix())
+	assert.Equal(t, 1, time.Unix(key.QuotaNextResetAt, 0).Day())
+	require.NoError(t, model.DB.Model(&key).Updates(map[string]any{"remain_quota": 0, "used_quota": 100, "status": common.TokenStatusExhausted}).Error)
+	payload["id"], payload["quota_limit"] = key.Id, 100
+	update := func(owner int) tokenAPIResponse {
+		c, rec := newAuthenticatedContext(t, http.MethodPut, "/api/token/", payload, owner)
+		UpdateToken(c)
+		return decodeAPIResponse(t, rec)
+	}
+	require.True(t, update(user.Id).Success)
+	before, err := model.GetTokenByIds(key.Id, user.Id)
+	require.NoError(t, err)
+	assert.Zero(t, before.RemainQuota, "opening and saving must not refill a key")
+	payload["reset_quota"] = true
+	assert.False(t, update(user.Id+1).Success)
+	payload["quota_reset_period"] = "hourly"
+	assert.False(t, update(user.Id).Success)
+	payload["quota_reset_period"] = "monthly"
+	payload["quota_limit"] = maxTokenQuota() + 1
+	assert.False(t, update(user.Id).Success)
+	payload["quota_limit"] = 100
+	require.True(t, update(user.Id).Success)
+	after, err := model.GetTokenByIds(key.Id, user.Id)
+	require.NoError(t, err)
+	assert.Equal(t, 100, after.RemainQuota)
+	assert.Equal(t, 100, after.UsedQuota)
+	assert.Equal(t, key.QuotaNextResetAt, after.QuotaNextResetAt)
+	assert.Equal(t, common.TokenStatusEnabled, after.Status)
+	var owner model.User
+	require.NoError(t, model.DB.First(&owner, user.Id).Error)
+	assert.Equal(t, user.Quota, owner.Quota)
+	payload["reset_quota"], payload["unlimited_quota"] = false, true
+	require.True(t, update(user.Id).Success)
+	after, err = model.GetTokenByIds(key.Id, user.Id)
+	require.NoError(t, err)
+	assert.Zero(t, after.QuotaNextResetAt)
+	assert.Equal(t, "never", after.QuotaResetPeriod)
 }

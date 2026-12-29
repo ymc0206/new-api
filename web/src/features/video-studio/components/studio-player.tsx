@@ -45,7 +45,7 @@ import { cn } from '@/lib/utils'
 
 import type { useVideoPreview } from '../hooks/use-video-preview'
 import { VIDEO_SANDBOX_DOCUMENT } from '../lib/sandbox'
-import { DEFAULT_VIDEO_SPEC, type AnimationWork } from '../types'
+import { DEFAULT_VIDEO_SPEC, sceneFilename, type AnimationWork } from '../types'
 import { AnimationSettings } from './animation-settings'
 import { DownloadSettings } from './download-settings'
 import { ProjectCode } from './project-code'
@@ -356,7 +356,14 @@ export function StudioPlayer({
       ) : null}
       <div className='[container-type:size] relative flex min-h-0 flex-1 flex-col'>
         {mode === 'studio' && showCode && program ? (
-          <ProjectCode program={program} />
+          <ProjectCode
+            program={program}
+            initialPath={
+              player.failedScene
+                ? sceneFilename(player.failedScene.index)
+                : undefined
+            }
+          />
         ) : null}
         <div
           ref={wrapper}

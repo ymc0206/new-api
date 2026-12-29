@@ -44,7 +44,10 @@ import {
 import { useBillingTime } from '@/features/pricing/hooks/use-billing-time'
 import { formatBillingCondition } from '@/features/pricing/lib/billing-expression/condition-display'
 import { compileBillingExpression } from '@/features/pricing/lib/billing-expression/parser'
-import { evaluateBillingExpression } from '@/features/pricing/lib/billing-expression/runtime'
+import {
+  chinaHolidayCoverage,
+  evaluateBillingExpression,
+} from '@/features/pricing/lib/billing-expression/runtime'
 import type {
   BillingSimulationContext,
   DiagnosticCode,
@@ -86,8 +89,12 @@ export function RequestSimulation(props: RequestSimulationProps) {
   )
   const usesImageCount =
     compiled.status === 'ready' && compiled.variables.has('image_count')
-  const booleanFields = Object.entries(props.usageSchema ?? {}).filter(
-    ([, field]) => field.type === 'boolean'
+  const booleanFields = useMemo(
+    () =>
+      Object.entries(props.usageSchema ?? {}).filter(
+        ([, field]) => field.type === 'boolean'
+      ),
+    [props.usageSchema]
   )
   const [booleanInputs, setBooleanInputs] = useState<{
     sample: BillingSimulationContext['usage']
@@ -143,7 +150,7 @@ export function RequestSimulation(props: RequestSimulationProps) {
         inputError: 'Request headers must be a JSON object with string values.',
       }
     }
-    let now = liveTime === undefined ? new Date() : new Date(liveTime)
+    let now = liveTime === undefined ? undefined : new Date(liveTime)
     if (timeMode === 'fixed') {
       if (
         !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/.test(
@@ -166,10 +173,8 @@ export function RequestSimulation(props: RequestSimulationProps) {
         }
       }
     }
-    for (const [field, schema] of Object.entries(props.usageSchema ?? {})) {
-      if (schema.type === 'boolean' && typeof usage?.[field] !== 'boolean') {
-        return { inputError: 'Simulation context is missing.' }
-      }
+    if (booleanFields.some(([field]) => typeof usage?.[field] !== 'boolean')) {
+      return { inputError: 'Simulation context is missing.' }
     }
     return evaluateBillingExpression(props.expression, {
       imageCount: Number(imageCount),
@@ -194,7 +199,7 @@ export function RequestSimulation(props: RequestSimulationProps) {
     props.expression,
     props.tokens,
     usage,
-    props.usageSchema,
+    booleanFields,
   ])
 
   let error = ''
@@ -338,6 +343,7 @@ export function RequestSimulation(props: RequestSimulationProps) {
               value={headers}
               onChange={setHeaders}
               valueType='string'
+              keyLabel={t('Header Name')}
               keyPlaceholder={t('Header')}
               valuePlaceholder={t('Value')}
             />
@@ -373,6 +379,14 @@ export function RequestSimulation(props: RequestSimulationProps) {
           <FieldDescription>
             {t('Time functions use the timezone written in the expression.')}
           </FieldDescription>
+          {compiled.status === 'ready' && compiled.functions.has('holiday') && (
+            <FieldDescription>
+              {t(
+                'Chinese holidays use Beijing time. Dates outside {{start}}–{{end}} count as non-holidays.',
+                chinaHolidayCoverage
+              )}
+            </FieldDescription>
+          )}
         </Field>
         {error && (
           <p role='alert' className='text-destructive text-sm'>

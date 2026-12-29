@@ -30,6 +30,40 @@ func TestRecentRequestStatusUsesFinalResultsAndSeparateWindows(t *testing.T) {
 	assert.Equal(t, RequestSample{Time: now, LatencyMs: 2000, Success: true}, stats.ByGroup["a"].Samples[0])
 }
 
+func TestModelAvailabilityIsScopedToGroupAndFinalOutcome(t *testing.T) {
+	acc := newRequestStatusAccumulator(10000)
+	for _, row := range []model.RelayRequestSample{
+		{RequestId: "one", Group: "a", ModelName: "v1", Type: model.LogTypeConsume, CreatedAt: 10000},
+		{RequestId: "one", Group: "a", ModelName: "v1", Type: model.LogTypeError, CreatedAt: 9999},
+		{RequestId: "two", Group: "a", ModelName: "v2", Type: model.LogTypeConsume, UseTime: 11, CreatedAt: 9999},
+		{RequestId: "three", Group: "b", ModelName: "v1", Type: model.LogTypeError, CreatedAt: 9998},
+		{RequestId: "four", Group: "a", ModelName: "v1", Type: model.LogTypeError, CreatedAt: 9930},
+	} {
+		acc.add(row)
+	}
+	group := acc.stats.ByGroup["a"]
+	assert.Equal(t, AvailabilitySummary{HasData: true, SuccessRate: 50, Minutes: [30]uint8{28: MinuteFailed, 29: MinuteSuccess}}, group.ModelAvailability("v1"))
+	assert.Equal(t, AvailabilitySummary{HasData: true, SuccessRate: 100, Minutes: [30]uint8{29: MinuteSlow}}, group.ModelAvailability("v2"))
+	assert.Equal(t, AvailabilitySummary{}, group.ModelAvailability("V1"))
+}
+
+func TestAvailabilityMinutesPreserveWorstOutcomeBeyondSampleLimit(t *testing.T) {
+	const now int64 = 10000
+	acc := newRequestStatusAccumulator(now)
+	for i := range 288 {
+		acc.add(model.RelayRequestSample{CreatedAt: now, RequestId: strconv.Itoa(i), Type: model.LogTypeConsume})
+	}
+	acc.add(model.RelayRequestSample{CreatedAt: now - 30, RequestId: "fail", Type: model.LogTypeError})
+	acc.add(model.RelayRequestSample{CreatedAt: now - 40, RequestId: "slow", Type: model.LogTypeConsume, UseTime: 10})
+	acc.add(model.RelayRequestSample{CreatedAt: now - 60, RequestId: "slow2", Type: model.LogTypeConsume, UseTime: 10})
+	acc.add(model.RelayRequestSample{CreatedAt: now - 1800, RequestId: "first", Type: model.LogTypeConsume, UseTime: 9})
+	var minutes [30]uint8
+	minutes[0], minutes[28], minutes[29] = MinuteSuccess, MinuteSlow, MinuteFailed
+	expected := AvailabilitySummary{HasData: true, SuccessRate: 99.7, Minutes: minutes}
+	assert.Equal(t, expected, acc.stats.ByGroup["default"].AvailabilitySummary())
+	assert.Equal(t, expected, acc.stats.AvailabilitySummary())
+}
+
 func TestRecentRequestStatusFirstTokenWindows(t *testing.T) {
 	const now int64 = 10000
 	rows := []model.RelayRequestSample{

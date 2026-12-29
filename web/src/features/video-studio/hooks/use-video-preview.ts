@@ -47,7 +47,7 @@ function downloadVideo(url: string, extension: string) {
 export function useVideoPreview(
   program: AnimationProgram | null,
   isGenerating: boolean,
-  silent = false
+  mode: 'studio' | 'gallery' | 'hover' = 'studio'
 ) {
   const { t } = useTranslation()
   const canvasFrameRef = useRef<HTMLIFrameElement>(null)
@@ -157,10 +157,20 @@ export function useVideoPreview(
     setExportAudioFailed(false)
     setAudioError(false)
     setListening(false)
-    const code = program
-      ? animationProject(program).worker
-      : SAMPLE_ANIMATION_CODE
+    const project = program && animationProject(program)
+    const code = project?.worker ?? SAMPLE_ANIMATION_CODE
     const spec = previewSpec ?? { ...DEFAULT_VIDEO_SPEC, scenes }
+    const checkTimes = new Set<number>()
+    if (mode === 'studio' && program?.files) {
+      const cuts = program.spec.scenes
+      for (const [index, scene] of cuts.entries()) {
+        const end = cuts[index + 1]?.start ?? spec.durationSeconds
+        checkTimes.add(scene.start)
+        checkTimes.add((scene.start + end) / 2)
+        const last = (Math.ceil(end * spec.fps) - 1) / spec.fps
+        if (last > scene.start && last < end) checkTimes.add(last)
+      }
+    }
     const frame = canvasFrameRef.current?.contentWindow
     let disposed = false
     const compile = (
@@ -173,9 +183,11 @@ export function useVideoPreview(
           type: 'compile',
           compileId,
           sample: !program,
+          checkTimes: [...checkTimes].sort((a, b) => a - b),
+          sceneLines: project?.sceneLines,
           code,
           libraries,
-          spec: silent ? { ...spec, audio: false } : spec,
+          spec: mode === 'hover' ? { ...spec, audio: false } : spec,
         },
         '*'
       )
@@ -191,7 +203,7 @@ export function useVideoPreview(
     return () => {
       disposed = true
     }
-  }, [program, scenes, isSandboxReady, isGenerating, silent, previewSpec, t])
+  }, [program, scenes, isSandboxReady, isGenerating, mode, previewSpec, t])
 
   useLayoutEffect(() => {
     const handleSandboxMessage = (event: MessageEvent<unknown>) => {
@@ -310,9 +322,26 @@ export function useVideoPreview(
           const scene = scenes?.[index]
           if (scene) {
             setActiveScene(scene.start)
-            if (program?.files) details.push(sceneFilename(index))
+            const line = message.line
+            const validLine =
+              typeof line === 'number' &&
+              Number.isInteger(line) &&
+              line > 0 &&
+              program?.files &&
+              line <=
+                program.files.scenes[index].split(/\r\n|[\r\n\u2028\u2029]/u)
+                  .length
+                ? line
+                : undefined
+            if (program?.files) {
+              details.push(
+                [sceneFilename(index), validLine].filter(Boolean).join(':')
+              )
+            }
             if (program?.files && message.reason === 'frame-failed') {
+              onTimeRef.current?.(time)
               setFailedScene({
+                line: validLine,
                 index,
                 time: Math.round(time * 100) / 100,
                 errorType: errorType ?? 'Error',
@@ -323,6 +352,20 @@ export function useVideoPreview(
           details.push(
             t('{{duration}} sec', { duration: Math.round(time * 100) / 100 })
           )
+        }
+        if (program?.files && Array.isArray(message.otherScenes)) {
+          for (const index of message.otherScenes.slice(
+            0,
+            program.files.scenes.length
+          )) {
+            if (
+              Number.isInteger(index) &&
+              index >= 0 &&
+              index < program.files.scenes.length
+            ) {
+              details.push(sceneFilename(index))
+            }
+          }
         }
         setErrorMessage(details.join(' · '))
         return

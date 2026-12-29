@@ -850,8 +850,8 @@ func syncLotteryRechargeGrants(tx *gorm.DB, userId int, rules []LotteryChanceGra
 	}
 
 	var topUps []TopUp
-	query := tx.Select("id", "amount", "money", "payment_provider", "create_time", "complete_time").
-		Where("user_id = ? AND status = ? AND amount > 0", userId, common.TopUpStatusSuccess)
+	query := tx.Select("id", "amount", "fractional_units", "money", "payment_provider", "payment_method", "trade_no", "create_time", "complete_time").
+		Where("user_id = ? AND status = ? AND (amount > 0 OR credit_quota > 0)", userId, common.TopUpStatusSuccess)
 	var earliestStart int64
 	var latestEnd int64
 	openStart := false
@@ -923,7 +923,10 @@ func syncLotteryRechargeGrants(tx *gorm.DB, userId int, rules []LotteryChanceGra
 }
 
 func lotteryTopUpRechargeAmount(topUp TopUp) decimal.Decimal {
-	switch topUp.PaymentProvider {
+	if topUp.FractionalUnits != nil {
+		return decimal.NewFromFloat(*topUp.FractionalUnits)
+	}
+	switch topUp.creditProvider() {
 	case PaymentProviderCreem:
 		return decimal.NewFromInt(topUp.Amount).
 			Div(decimal.NewFromFloat(common.QuotaPerUnit))

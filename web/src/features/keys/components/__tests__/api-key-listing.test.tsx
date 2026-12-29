@@ -247,6 +247,20 @@ it.each([
   )
 })
 
+it('measures remaining quota against the reset limit while keeping lifetime usage', () => {
+  renderQuota({
+    ...key,
+    quota_limit: 80000000,
+    quota_reset_period: 'weekly',
+    quota_next_reset_at: 1900000000,
+  })
+  expect(
+    screen.getByRole('button', {
+      name: /Remaining 80; Remaining percentage 50%; Used amount 120/,
+    })
+  ).toBeVisible()
+})
+
 it('recalculates the progress when remaining quota is edited', () => {
   const { rerender } = render(
     <I18nextProvider i18n={i18n}>

@@ -21,8 +21,10 @@ import (
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/qqbot"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
+	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -279,6 +281,21 @@ func TestModelDetectionRequiresDashboardSession(t *testing.T) {
 	}
 }
 
+func TestPlaygroundChatCompletionsKeepsGroupLocal(t *testing.T) {
+	testPlaygroundStream(t, "chat/completions", constant.ChannelTypeOpenAI, map[string]any{
+		"model": "gpt-4o", "stream": true, "messages": []map[string]string{{"role": "user", "content": "Moon"}},
+	}, func(w http.ResponseWriter, body map[string]any) {
+		assert.Contains(t, body, "messages")
+		_, _ = w.Write([]byte(`data: {"id":"chatcmpl-scene","object":"chat.completion.chunk","model":"gpt-4o","choices":[{"index":0,"delta":{"role":"assistant","content":"function renderScene(){}"}}]}
+
+data: {"id":"chatcmpl-scene","object":"chat.completion.chunk","model":"gpt-4o","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":5,"total_tokens":17}}
+
+data: [DONE]
+
+`))
+	}, "chat.completion.chunk", "data: [DONE]")
+}
+
 func TestPlaygroundResponsesRequiresSessionAndRelaysNativeEvents(t *testing.T) {
 	testPlaygroundStream(t, "responses", constant.ChannelTypeOpenAI, map[string]any{
 		"model": "gpt-4o", "instructions": "Write a scene", "input": "Draw a moon", "stream": true,
@@ -290,7 +307,7 @@ func TestPlaygroundResponsesRequiresSessionAndRelaysNativeEvents(t *testing.T) {
 				"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"function renderScene(){}\"}\n\n" +
 					"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_scene\",\"status\":\"completed\",\"usage\":{\"input_tokens\":12,\"output_tokens\":5,\"total_tokens\":17}}}\n\n",
 			))
-		}, "response.output_text.delta", "response.completed")
+		}, "event: response.output_text.delta\n", "event: response.completed\n")
 }
 
 func TestPlaygroundMessagesUsesSessionGroupAndNativeThinking(t *testing.T) {
@@ -317,7 +334,7 @@ event: message_stop
 data: {"type":"message_stop"}
 
 `))
-		}, "content_block_delta", "message_stop")
+		}, "event: content_block_delta\n", "event: message_stop\n")
 }
 
 func testPlaygroundStream(t *testing.T, endpoint string, channelType int, payload map[string]any, respond func(http.ResponseWriter, map[string]any), delta, terminal string) {
@@ -346,7 +363,7 @@ func testPlaygroundStream(t *testing.T, endpoint string, channelType int, payloa
 
 	var upstreamCalls atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		upstreamCalls.Add(1)
+		call := upstreamCalls.Add(1)
 		assert.Equal(t, http.MethodPost, r.Method)
 		assert.Equal(t, "/v1/"+endpoint, r.URL.Path)
 		var body map[string]any
@@ -356,6 +373,12 @@ func testPlaygroundStream(t *testing.T, endpoint string, channelType int, payloa
 		}
 		assert.Equal(t, true, body["stream"])
 		assert.NotContains(t, body, "group")
+		if call > 1 {
+			assert.Equal(t, map[string]any{"group": "nested"}, body["metadata"])
+		}
+		if call == 2 {
+			assert.Contains(t, r.Header.Get("Authorization")+r.Header.Get("X-Api-Key"), "studio-vip")
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		respond(w, body)
 	}))
@@ -365,6 +388,12 @@ func testPlaygroundStream(t *testing.T, endpoint string, channelType int, payloa
 		Group: "default", Models: payload["model"].(string), Key: "studio-fixture", BaseURL: &upstream.URL,
 	}
 	require.NoError(t, channel.Insert())
+	vip := model.Channel{
+		Name: "studio-vip-" + endpoint, Type: channelType, Status: common.ChannelStatusEnabled,
+		Group: "vip", Models: payload["model"].(string), Key: "studio-vip", BaseURL: &upstream.URL,
+	}
+	vip.SetSetting(dto.ChannelSettings{PassThroughBodyEnabled: true})
+	require.NoError(t, vip.Insert())
 	service.InitHttpClient()
 	engine := gin.New()
 	SetRelayRouter(engine)
@@ -393,16 +422,28 @@ func testPlaygroundStream(t *testing.T, endpoint string, channelType int, payloa
 	response := serve(session.AccessToken, "default")
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	assert.Contains(t, response.Header().Get("Content-Type"), "text/event-stream")
-	assert.Contains(t, response.Body.String(), "event: "+delta+"\n")
+	assert.Contains(t, response.Body.String(), delta)
 	assert.Contains(t, response.Body.String(), "function renderScene(){}")
-	assert.Contains(t, response.Body.String(), "event: "+terminal+"\n")
+	assert.Contains(t, response.Body.String(), terminal)
 	assert.EqualValues(t, 1, upstreamCalls.Load())
+
+	settings := model_setting.GetGlobalSettings()
+	originalPassThrough := settings.PassThroughRequestEnabled
+	t.Cleanup(func() { settings.PassThroughRequestEnabled = originalPassThrough })
+	payload["metadata"] = map[string]string{"group": "nested"}
+	for _, group := range []string{"vip", "default", ""} {
+		settings.PassThroughRequestEnabled = group != "vip"
+		response = serve(session.AccessToken, group)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		assert.Contains(t, response.Body.String(), terminal)
+	}
+	assert.EqualValues(t, 4, upstreamCalls.Load())
 
 	revoked, err := model.RevokeUserSession(user.Id, session.Session.SID, "studio-test")
 	require.NoError(t, err)
 	require.True(t, revoked)
 	assert.Equal(t, http.StatusUnauthorized, serve(session.AccessToken, "default").Code)
-	assert.EqualValues(t, 1, upstreamCalls.Load())
+	assert.EqualValues(t, 4, upstreamCalls.Load())
 }
 
 func TestModelDetectionUsesAccountRelayAndSessionBoundSamples(t *testing.T) {

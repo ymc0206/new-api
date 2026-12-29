@@ -66,6 +66,8 @@ interface MultiSelectProps {
   /** Optional search across display names and other application metadata. */
   filter?: (value: string, query: string) => boolean
   allowCreate?: boolean
+  /** Split a custom entry or paste. The last part stays a draft while typing. */
+  splitValues?: (value: string) => string[]
   /**
    * Label shown for the "create" item in the dropdown.
    * Supports the `{{value}}` placeholder which is replaced with the typed input.
@@ -76,6 +78,8 @@ interface MultiSelectProps {
   emptyText?: string
   /** Optional `id` to wire labels/aria-describedby to the input. */
   id?: string
+  'aria-describedby'?: string
+  'aria-invalid'?: boolean
   /** Disable the entire control. */
   disabled?: boolean
   /**
@@ -95,20 +99,8 @@ interface MultiSelectProps {
   copyChipOnClick?: boolean
 }
 
-const COMMA_REGEX = /[,，\n]/
-
-function splitDraft(value: string): { completed: string[]; draft: string } {
-  if (!COMMA_REGEX.test(value)) {
-    return { completed: [], draft: value }
-  }
-  const normalized = value.replaceAll('，', ',').replaceAll('\n', ',')
-  const parts = normalized.split(',')
-  const draft = parts.at(-1) ?? ''
-  const completed = parts
-    .slice(0, -1)
-    .map((part) => part.trim())
-    .filter(Boolean)
-  return { completed, draft }
+function splitList(value: string): string[] {
+  return value.split(/[,，\n]/)
 }
 
 /**
@@ -131,6 +123,7 @@ function splitDraft(value: string): { completed: string[]; draft: string } {
 export function MultiSelect(props: MultiSelectProps) {
   const { t } = useTranslation()
   const placeholder = props.placeholder ?? t('Select items...')
+  const splitValues = props.splitValues ?? splitList
 
   // Anchor the popup to the chips container so its width tracks the entire
   // input row, not just the leftover space at the end of wrapped chips.
@@ -221,10 +214,10 @@ export function MultiSelect(props: MultiSelectProps) {
       setInputValue(value)
       return
     }
-    const parsed = splitDraft(value)
-    if (parsed.completed.length > 0) {
-      addValues(parsed.completed)
-      setInputValue(parsed.draft)
+    const parts = splitValues(value)
+    if (parts.length > 1) {
+      addValues(parts.slice(0, -1))
+      setInputValue(parts.at(-1) ?? '')
       return
     }
     setInputValue(value)
@@ -234,9 +227,6 @@ export function MultiSelect(props: MultiSelectProps) {
     if (!props.allowCreate || props.disabled) return
 
     const pasted = event.clipboardData.getData('text/plain')
-    if (!COMMA_REGEX.test(pasted)) return
-
-    event.preventDefault()
     const input = event.currentTarget
     const value =
       input.value.slice(0, input.selectionStart ?? input.value.length) +
@@ -245,7 +235,10 @@ export function MultiSelect(props: MultiSelectProps) {
 
     // A pasted batch is complete, including its final value. Read the clipboard
     // before the single-line input can strip newline separators.
-    addValues(value.split(COMMA_REGEX))
+    const parts = splitValues(value)
+    if (parts.length < 2) return
+    event.preventDefault()
+    addValues(parts)
     setInputValue('')
   }
 
@@ -419,6 +412,8 @@ export function MultiSelect(props: MultiSelectProps) {
           onKeyDown={handleKeyDown}
           onPaste={handlePaste}
           aria-label={props['aria-label'] ?? placeholder}
+          aria-describedby={props['aria-describedby']}
+          aria-invalid={props['aria-invalid']}
         />
         {props.showTrigger && (
           <ComboboxTrigger

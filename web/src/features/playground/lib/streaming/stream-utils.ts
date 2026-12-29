@@ -175,6 +175,7 @@ type ResponsesEvent = {
 }
 
 type NativeStreamResult =
+  | { activity: 'connected' | 'thinking' }
   | { stopReason: string }
   | { update: StreamMessageUpdate }
   | { complete: true; finishReason?: string }
@@ -312,7 +313,11 @@ export function buildMessagesPayload(request: ChatCompletionRequest) {
           ? content
           : content.map((part) => {
               if (part.type !== 'image_url') {
-                return { type: 'text', text: part.text }
+                return {
+                  type: 'text',
+                  text: part.text,
+                  cache_control: part.cache_control,
+                }
               }
               const image =
                 /^data:(image\/(?:png|jpeg|webp|gif));base64,(.+)$/u.exec(
@@ -333,6 +338,7 @@ export function buildMessagesPayload(request: ChatCompletionRequest) {
 }
 
 export const MESSAGES_STREAM_EVENTS = [
+  'message_start',
   'content_block_start',
   'content_block_delta',
   'message_delta',
@@ -357,15 +363,11 @@ export function parseMessagesStreamEvent(
   if (event.error || type === 'error') {
     return { error: parseStreamErrorDetails(data) }
   }
+  if (type === 'message_start') return { activity: 'connected' }
   if (type === 'message_stop') return { complete: true }
   if (type === 'message_delta' && event.delta?.stop_reason) {
     const reason = event.delta.stop_reason
-    return {
-      stopReason:
-        reason === 'max_tokens' || reason === 'model_context_window_exceeded'
-          ? 'length'
-          : reason,
-    }
+    return { stopReason: reason === 'max_tokens' ? 'length' : reason }
   }
   const block =
     type === 'content_block_start'
@@ -376,12 +378,13 @@ export function parseMessagesStreamEvent(
   if ((block?.type === 'text' || block?.type === 'text_delta') && block.text) {
     return { update: { type: 'content', chunk: block.text } }
   }
-  if (
-    (block?.type === 'thinking' || block?.type === 'thinking_delta') &&
-    block.thinking
-  ) {
-    return { update: { type: 'reasoning', chunk: block.thinking } }
+  if (block?.type === 'thinking' || block?.type === 'thinking_delta') {
+    // Opus 5.6 may stream empty deltas until the summary is available.
+    return block.thinking
+      ? { update: { type: 'reasoning', chunk: block.thinking } }
+      : { activity: 'thinking' }
   }
+  if (block?.type === 'redacted_thinking') return { activity: 'thinking' }
 }
 
 export function isStreamClosedReadyState(readyState?: number): boolean {

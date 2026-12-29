@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 
-import { parse, type Program } from 'acorn'
+import { parse, tokenizer, tokTypes, type Program } from 'acorn'
 
 export interface VideoSpec {
   durationSeconds: number
@@ -177,10 +177,16 @@ export class AnimationSourceError extends Error {
   }
 }
 
+export class MissingSceneEntryError extends AnimationSourceError {
+  constructor() {
+    super('The scene needs a synchronous top-level renderScene function.')
+  }
+}
+
 // Some model responses use ESM syntax even though the worker links local
 // declarations. Strip only local exports identified by the parser. Imports
 // and re-exports still fail strict script validation.
-function localModuleSource(code: string) {
+function localModuleSource(code: string, scene = false) {
   if (!/\bexport\b/u.test(code)) return code
   let module: Program
   try {
@@ -190,27 +196,53 @@ function localModuleSource(code: string) {
   }
   const parts: string[] = []
   let cursor = 0
+  let defaultName: string | undefined
+  let sceneName: string | undefined
   for (const node of module.body) {
     let end: number
+    let replacement = ''
     if (node.type === 'ExportNamedDeclaration' && !node.source) {
+      for (const { local, exported } of node.specifiers) {
+        if (local.type !== 'Identifier' || exported.type !== 'Identifier') {
+          continue
+        }
+        if (exported.name === 'renderScene') sceneName = local.name
+        if (exported.name === 'default') defaultName = local.name
+      }
       end = node.declaration?.start ?? node.end
     } else if (
       node.type === 'ExportDefaultDeclaration' &&
       node.declaration.type === 'Identifier'
     ) {
+      defaultName = node.declaration.name
       end = node.end
     } else if (
       node.type === 'ExportDefaultDeclaration' &&
       node.declaration.type === 'FunctionDeclaration' &&
       node.declaration.id
     ) {
+      defaultName = node.declaration.id.name
       end = node.declaration.start
+    } else if (
+      scene &&
+      node.type === 'ExportDefaultDeclaration' &&
+      (node.declaration.type === 'FunctionDeclaration' ||
+        node.declaration.type === 'FunctionExpression' ||
+        node.declaration.type === 'ArrowFunctionExpression')
+    ) {
+      replacement = `const renderScene = ${code.slice(node.declaration.start, node.declaration.end)};`
+      end = node.end
     } else continue
-    parts.push(code.slice(cursor, node.start))
+    parts.push(code.slice(cursor, node.start), replacement)
     cursor = end
   }
   parts.push(code.slice(cursor))
-  return parts.join('').trim()
+  const source = parts.join('').trim()
+  const alias = sceneName ?? defaultName
+  if (!scene || !alias || alias === 'renderScene') return source
+  const entries = animationEntryPoints(source)
+  if (entries.has('renderScene') || !entries.has(alias)) return source
+  return `${source}\nconst renderScene = function () { return ${alias}(...arguments) }`
 }
 
 // The worker passes arguments by position. Only the top-level bindings matter,
@@ -236,14 +268,14 @@ function animationEntryPoints(code: string) {
     )
   }
 
-  const entries = new Set<string>()
+  const entries = new Map<string, number>()
   for (const statement of program.body) {
     if (
       statement.type === 'FunctionDeclaration' &&
       !statement.async &&
       !statement.generator
     ) {
-      entries.add(statement.id.name)
+      entries.set(statement.id.name, statement.params.length)
     }
     if (statement.type !== 'VariableDeclaration') continue
     for (const { id, init } of statement.declarations) {
@@ -254,7 +286,7 @@ function animationEntryPoints(code: string) {
         !init.async &&
         !init.generator
       ) {
-        entries.add(id.name)
+        entries.set(id.name, init.params.length)
       }
     }
   }
@@ -419,22 +451,69 @@ function readSource(content: string) {
   return output
 }
 
+// A JS smooth() helper is not visible inside GLSL. In GLSL ES 3.00 smooth
+// is an interpolation qualifier, so a call to it cannot compile. Restrict
+// this repair to shader text, never JS expressions or user-defined macros.
+function normalizeShaderSource(code: string) {
+  if (!/\bvoid\s+main\s*\(/u.test(code)) {
+    return code
+  }
+  const parts: string[] = []
+  let cursor = 0
+  for (const token of tokenizer(code, { ecmaVersion: 'latest' })) {
+    if (token.type !== tokTypes.template && token.type !== tokTypes.string) {
+      continue
+    }
+    const text = code.slice(token.start, token.end)
+    if (
+      !/\bvoid\s+main\s*\(/u.test(text) ||
+      /#\s*define\s+smooth\b/u.test(text)
+    ) {
+      continue
+    }
+    // Only fix a standalone vector constructor. A swizzle or indexing
+    // after the constructor can legitimately produce a float.
+    const shader = text
+      .replaceAll(/\bsmooth(?=\s*\()/gu, 'smoothstep')
+      .replaceAll(
+        /\bfloat(\s+\w+\s*=\s*)(vec[234])(?=\s*\((?:[^();]|\([^();]*\))*\)\s*;)/gu,
+        '$2$1$2'
+      )
+    parts.push(code.slice(cursor, token.start), shader)
+    cursor = token.end
+  }
+  return parts.join('') + code.slice(cursor)
+}
+
 export function parseAnimationModule(
   content: string,
   entry: 'renderScene' | 'composeAudio'
 ) {
-  const code = localModuleSource(readSource(content))
-  if (!animationEntryPoints(code).has(entry)) {
+  let code = localModuleSource(readSource(content), entry === 'renderScene')
+  const entries = animationEntryPoints(code)
+  if (!entries.has(entry)) {
     if (entry === 'composeAudio') {
       throw new Error(
         'The model omitted the soundtrack. Try again or request a silent video.'
       )
     }
-    throw new AnimationSourceError(
-      'The scene needs a synchronous top-level renderScene function.'
-    )
+    // Legacy frame functions share the first four positional arguments.
+    const arity = entries.get('renderFrame') ?? 0
+    if (
+      arity < 4 ||
+      arity > 7 ||
+      entries.has('createShared') ||
+      entries.has('composeAudio')
+    ) {
+      throw new MissingSceneEntryError()
+    }
+    code += '\nconst renderScene = (...args) => renderFrame(...args)'
+    animationEntryPoints(code)
   }
-  return code
+  if (code.length > MAX_ANIMATION_CODE_LENGTH) {
+    throw new Error('The generated animation code is too large.')
+  }
+  return entry === 'renderScene' ? normalizeShaderSource(code) : code
 }
 
 export function parseAnimationCode(

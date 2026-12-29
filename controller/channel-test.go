@@ -29,6 +29,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	hosttypes "github.com/QuantumNous/new-api/types"
 
@@ -194,6 +195,15 @@ func testChannelWithProbe(ctx context.Context, channel *model.Channel, testUserI
 			requestPath = "/v1/responses"
 		}
 
+	}
+	// Apply the relay policy only to the automatic Chat default. An explicit
+	// endpoint tests that protocol even when the relay would convert it.
+	if endpointType == "" && !providerChannel && requestPath == "/v1/chat/completions" &&
+		!model_setting.GetGlobalSettings().PassThroughRequestEnabled &&
+		service.ShouldChatCompletionsUseResponsesGlobal(channel.Id, channel.Type, testModel) &&
+		!channel.GetSetting().PassThroughBodyEnabled {
+		endpointType = string(constant.EndpointTypeOpenAIResponse)
+		requestPath = "/v1/responses"
 	}
 	// A task plugin channel tests on an endpoint its relay routes serve for the
 	// model: the default one when they serve it, else the first they serve.

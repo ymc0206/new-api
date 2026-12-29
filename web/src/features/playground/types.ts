@@ -60,6 +60,7 @@ export interface ChatCompletionMessage {
 interface ContentPart {
   type: 'text' | 'image_url'
   text?: string
+  cache_control?: { type: 'ephemeral'; ttl?: '1h' }
   image_url?: {
     url: string
   }

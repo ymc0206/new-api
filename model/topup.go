@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
@@ -15,21 +16,30 @@ import (
 )
 
 type TopUp struct {
-	Id                int     `json:"id"`
-	UserId            int     `json:"user_id" gorm:"index"`
-	Amount            int64   `json:"amount"`
-	Money             float64 `json:"money"`
-	TradeNo           string  `json:"trade_no" gorm:"unique;type:varchar(255);index"`
-	PaymentMethod     string  `json:"payment_method" gorm:"type:varchar(50)"`
-	PaymentProvider   string  `json:"payment_provider" gorm:"type:varchar(50);default:''"`
-	CreateTime        int64   `json:"create_time"`
-	CompleteTime      int64   `json:"complete_time" gorm:"index:idx_topups_status_complete,priority:2"`
-	Status            string  `json:"status" gorm:"index:idx_topups_status_complete,priority:1"`
-	InvoiceStatus     int     `json:"invoice_status" gorm:"index"`
-	InvoicedAt        int64   `json:"invoiced_at"`
-	InvoicedBy        int     `json:"invoiced_by"`
-	InvoiceReturnedAt int64   `json:"invoice_returned_at"`
-	InvoiceReturnedBy int     `json:"invoice_returned_by"`
+	Id     int   `json:"id"`
+	UserId int   `json:"user_id" gorm:"index"`
+	Amount int64 `json:"amount"`
+	// Exact wallet credit agreed at checkout. NULL keeps pre-upgrade orders
+	// on their original provider-specific conversion.
+	CreditQuota *int `json:"-" gorm:"type:bigint"`
+	// Only needed for purchases that the legacy integer Amount cannot represent.
+	// This is for display. Settlement always uses CreditQuota for these rows.
+	FractionalUnits *float64 `json:"-"`
+	Money           float64  `json:"money"`
+	// Stripe's Money holds credited units for older fulfillment nodes. Keep
+	// the local-currency checkout price separate so they cannot credit it.
+	CheckoutMoney     *float64 `json:"-"`
+	TradeNo           string   `json:"trade_no" gorm:"unique;type:varchar(255);index"`
+	PaymentMethod     string   `json:"payment_method" gorm:"type:varchar(50)"`
+	PaymentProvider   string   `json:"payment_provider" gorm:"type:varchar(50);default:''"`
+	CreateTime        int64    `json:"create_time"`
+	CompleteTime      int64    `json:"complete_time" gorm:"index:idx_topups_status_complete,priority:2"`
+	Status            string   `json:"status" gorm:"index:idx_topups_status_complete,priority:1"`
+	InvoiceStatus     int      `json:"invoice_status" gorm:"index"`
+	InvoicedAt        int64    `json:"invoiced_at"`
+	InvoicedBy        int      `json:"invoiced_by"`
+	InvoiceReturnedAt int64    `json:"invoice_returned_at"`
+	InvoiceReturnedBy int      `json:"invoice_returned_by"`
 }
 
 const (
@@ -61,6 +71,26 @@ const (
 	PaymentProviderBalance      = "balance"
 )
 
+// Legacy native orders used ref_ before PaymentProvider was stored. An
+// Epay order can have the same method name but uses a different trade prefix.
+func (topUp *TopUp) creditProvider() string {
+	if topUp.PaymentProvider == "" && strings.HasPrefix(topUp.TradeNo, "ref_") {
+		switch topUp.PaymentMethod {
+		case PaymentMethodCreem, PaymentMethodStripe:
+			return topUp.PaymentMethod
+		}
+	}
+	return topUp.PaymentProvider
+}
+
+// Billing history also includes subscription receipts with no wallet credit.
+func (topUp *TopUp) billingQuota() int {
+	if topUp.CreditQuota != nil {
+		return *topUp.CreditQuota
+	}
+	return calculateTopUpCreditedQuota(topUp.creditProvider(), topUp.Amount, topUp.Money)
+}
+
 func calculateTopUpCreditedQuota(paymentProvider string, amount int64, money float64) int {
 	var quota decimal.Decimal
 	switch paymentProvider {
@@ -82,20 +112,10 @@ func topUpRefundQuota(topUp *TopUp) (int, error) {
 	if topUp == nil {
 		return 0, ErrInvalidTopUpQuota
 	}
-	var quota decimal.Decimal
-	switch topUp.PaymentProvider {
-	case PaymentProviderStripe:
-		quota = decimal.NewFromFloat(topUp.Money).Mul(decimal.NewFromFloat(common.QuotaPerUnit))
-	case PaymentProviderEpay:
-		quota = decimal.NewFromInt(topUp.Amount).Mul(decimal.NewFromFloat(common.QuotaPerUnit))
-	default:
+	if topUp.PaymentProvider != PaymentProviderStripe && topUp.PaymentProvider != PaymentProviderEpay {
 		return 0, ErrTopUpRefundUnsupported
 	}
-	quotaValue, err := common.WalletQuotaFromDecimalStrict(quota)
-	if err != nil || quotaValue <= 0 {
-		return 0, ErrInvalidTopUpQuota
-	}
-	return quotaValue, nil
+	return topUp.creditedQuota()
 }
 
 var (
@@ -140,7 +160,7 @@ func isFirstSuccessfulPaidTopUpTx(tx *gorm.DB, userId int) (bool, error) {
 		return false, err
 	}
 	if err := tx.Model(&TopUp{}).
-		Where("user_id = ? AND status = ? AND amount > 0", userId, common.TopUpStatusSuccess).
+		Where("user_id = ? AND status = ? AND (amount > 0 OR credit_quota > 0)", userId, common.TopUpStatusSuccess).
 		Count(&count).Error; err != nil || count > 0 {
 		return false, err
 	}
@@ -155,7 +175,7 @@ func isFirstSuccessfulPaidTopUpTx(tx *gorm.DB, userId int) (bool, error) {
 	return count == 0, err
 }
 
-func completePendingTopUpTx(tx *gorm.DB, topUp *TopUp, quotaToAdd int, userUpdates map[string]interface{}) (*inviteRechargeRebateResult, error) {
+func completePendingTopUpTx(tx *gorm.DB, topUp *TopUp, quotaToAdd int, userUpdates map[string]any) (*inviteRechargeRebateResult, error) {
 	if tx == nil || topUp == nil {
 		return nil, errors.New("invalid topup")
 	}
@@ -256,6 +276,65 @@ func recordInviteRechargeRebateLog(result *inviteRechargeRebateResult, quotaToAd
 	)
 }
 
+// creditedQuota returns the wallet quota a completed order adds. Without a snapshot, Creem orders
+// store the product quota in Amount, Stripe orders store the charged amount
+// after the group ratio in Money, and the other providers store purchased
+// units in Amount.
+//
+// Orders created before PaymentProvider existed need care. Stripe and Creem
+// both used "ref_" trade numbers, and early Creem orders left PaymentMethod
+// empty, so a "ref_" order without a native PaymentMethod is ambiguous and
+// fails closed. Legacy epay orders ("USR" trade numbers) could carry any
+// PaymentMethod, including "stripe" or "creem", so PaymentMethod only selects
+// a native provider for "ref_" orders.
+func (topUp *TopUp) creditedQuota() (int, error) {
+	if topUp.CreditQuota != nil {
+		if *topUp.CreditQuota <= 0 || *topUp.CreditQuota > common.MaxWalletQuota {
+			return 0, ErrInvalidTopUpQuota
+		}
+		return *topUp.CreditQuota, nil
+	}
+	provider := topUp.creditProvider()
+	if provider == "" && strings.HasPrefix(topUp.TradeNo, "ref_") {
+		return 0, ErrInvalidTopUpQuota
+	}
+
+	quotaPerUnit := common.QuotaPerUnit
+	quotaPerUnitValid := quotaPerUnit > 0 && !math.IsInf(quotaPerUnit, 0)
+	var amount decimal.Decimal
+	switch provider {
+	case PaymentProviderCreem:
+		if topUp.Amount <= 0 {
+			return 0, ErrInvalidTopUpQuota
+		}
+		amount = decimal.NewFromInt(topUp.Amount)
+	case PaymentProviderStripe:
+		if !quotaPerUnitValid || !(topUp.Money > 0) || math.IsInf(topUp.Money, 0) {
+			return 0, ErrInvalidTopUpQuota
+		}
+		amount = decimal.NewFromFloat(topUp.Money).Mul(decimal.NewFromFloat(quotaPerUnit))
+	default:
+		if !quotaPerUnitValid || topUp.Amount <= 0 {
+			return 0, ErrInvalidTopUpQuota
+		}
+		amount = decimal.NewFromInt(topUp.Amount).Mul(decimal.NewFromFloat(quotaPerUnit))
+	}
+
+	quota, err := common.WalletQuotaFromDecimalStrict(amount)
+	if err != nil || quota <= 0 {
+		return 0, ErrInvalidTopUpQuota
+	}
+	return quota, nil
+}
+
+// PaymentAmount returns the price at checkout, before any Stripe promotion codes.
+func (topUp *TopUp) PaymentAmount() float64 {
+	if topUp.CheckoutMoney != nil {
+		return *topUp.CheckoutMoney
+	}
+	return topUp.Money
+}
+
 func (topUp *TopUp) Insert() error {
 	var err error
 	err = DB.Create(topUp).Error
@@ -328,13 +407,25 @@ func (topUp *TopUp) Update() error {
 }
 
 func GetTopUpByTradeNo(tradeNo string) *TopUp {
-	var topUp *TopUp
-	var err error
-	err = DB.Where("trade_no = ?", tradeNo).First(&topUp).Error
-	if err != nil {
-		return nil
+	order, _ := FindTopUpByTradeNo(tradeNo)
+	return order
+}
+
+// FindTopUpByTradeNo returns (nil, nil) for a missing order and
+// preserves database errors so webhook callers can request redelivery.
+func FindTopUpByTradeNo(tradeNo string) (*TopUp, error) {
+	if tradeNo == "" {
+		return nil, nil
 	}
-	return topUp
+	var order TopUp
+	err := DB.Where("trade_no = ?", tradeNo).First(&order).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &order, nil
 }
 
 func UpdatePendingTopUpStatus(tradeNo string, expectedPaymentProvider string, targetStatus string) error {
@@ -390,7 +481,7 @@ func StartTopUpRefund(id int) (*TopUp, error) {
 		if topUp.Status != common.TopUpStatusSuccess && topUp.Status != TopUpStatusRefundPending {
 			return ErrTopUpRefundStatus
 		}
-		if topUp.Money <= 0 || math.IsNaN(topUp.Money) || math.IsInf(topUp.Money, 0) {
+		if paid := topUp.PaymentAmount(); paid <= 0 || math.IsNaN(paid) || math.IsInf(paid, 0) {
 			return ErrInvalidTopUpQuota
 		}
 		quota, err := topUpRefundQuota(topUp)
@@ -515,7 +606,7 @@ func CompleteTopUpRefund(id int, operatorId int) error {
 			UserId:         topUp.UserId,
 			Type:           BillingTypeAdminAdjustment,
 			Quota:          quotaDelta,
-			Money:          -topUp.Money,
+			Money:          -topUp.PaymentAmount(),
 			Reference:      topUp.TradeNo,
 			PaymentMethod:  topUp.PaymentProvider,
 			Status:         common.TopUpStatusSuccess,
@@ -576,11 +667,9 @@ func RechargeEpay(tradeNo string, actualPaymentMethod string, callerIp string) (
 			topUp.PaymentMethod = actualPaymentMethod
 		}
 		var quotaErr error
-		quotaToAdd, quotaErr = common.WalletQuotaFromDecimalStrict(
-			decimal.NewFromInt(topUp.Amount).Mul(decimal.NewFromFloat(common.QuotaPerUnit)),
-		)
-		if quotaErr != nil || quotaToAdd <= 0 {
-			return ErrInvalidTopUpQuota
+		quotaToAdd, quotaErr = topUp.creditedQuota()
+		if quotaErr != nil {
+			return quotaErr
 		}
 		rebateResult, quotaErr = completePendingTopUpTx(tx, topUp, quotaToAdd, nil)
 		return quotaErr
@@ -620,7 +709,10 @@ func Recharge(referenceId string, customerId string, callerIp string) (err error
 	err = DB.Transaction(func(tx *gorm.DB) error {
 		err := lockForUpdate(tx).Where(refCol+" = ?", referenceId).First(topUp).Error
 		if err != nil {
-			return errors.New("top-up order not found")
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrTopUpNotFound
+			}
+			return err
 		}
 
 		if topUp.PaymentProvider != PaymentProviderStripe {
@@ -632,14 +724,12 @@ func Recharge(referenceId string, customerId string, callerIp string) (err error
 		}
 
 		if topUp.Status != common.TopUpStatusPending {
-			return errors.New("invalid top-up order status")
+			return ErrTopUpStatusInvalid
 		}
 
-		quotaToAdd, err = common.WalletQuotaFromDecimalStrict(
-			decimal.NewFromFloat(topUp.Money).Mul(decimal.NewFromFloat(common.QuotaPerUnit)),
-		)
-		if err != nil || quotaToAdd <= 0 {
-			return ErrInvalidTopUpQuota
+		quotaToAdd, err = topUp.creditedQuota()
+		if err != nil {
+			return err
 		}
 		rebateResult, err = completePendingTopUpTx(tx, topUp, quotaToAdd, map[string]any{
 			"stripe_customer": customerId,
@@ -651,16 +741,21 @@ func Recharge(referenceId string, customerId string, callerIp string) (err error
 	})
 
 	if err != nil {
-		common.SysError(common.LogText("topup failed: %s", err.Error()))
-		return errors.New("top-up failed")
+		return err
 	}
 	if !completed {
 		return nil
 	}
 	syncCreditUserQuotaCache(topUp.UserId, quotaToAdd, common.LogText("stripe topup"))
 
-	RecordTopupLog(topUp.UserId, common.NewMessage("Online top-up succeeded, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{"quota": logger.FormatQuota(quotaToAdd), "amount": topUp.Amount}), callerIp, topUp.PaymentMethod, PaymentMethodStripe)
-	recordInviteRechargeRebateLog(rebateResult, quotaToAdd, topUp.Money)
+	paid := float64(topUp.Amount)
+	if topUp.CheckoutMoney != nil {
+		paid = *topUp.CheckoutMoney
+	}
+	RecordTopupLog(topUp.UserId, common.NewMessage("Online top-up succeeded, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{
+		"quota": logger.FormatQuota(quotaToAdd), "amount": paid,
+	}), callerIp, topUp.PaymentMethod, PaymentMethodStripe)
+	recordInviteRechargeRebateLog(rebateResult, quotaToAdd, topUp.PaymentAmount())
 
 	return nil
 }
@@ -967,21 +1062,11 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 			return common.NewMessage("Order is not pending payment and cannot be completed")
 		}
 
+		// 与各支付渠道回调共用同一额度换算，避免补单与回调入账不一致
 		var quotaErr error
-		switch topUp.PaymentProvider {
-		case PaymentProviderCreem:
-			quotaToAdd, quotaErr = common.WalletQuotaFromDecimalStrict(decimal.NewFromInt(topUp.Amount))
-		case PaymentProviderStripe:
-			quotaToAdd, quotaErr = common.WalletQuotaFromDecimalStrict(
-				decimal.NewFromFloat(topUp.Money).Mul(decimal.NewFromFloat(common.QuotaPerUnit)),
-			)
-		default:
-			quotaToAdd, quotaErr = common.WalletQuotaFromDecimalStrict(
-				decimal.NewFromInt(topUp.Amount).Mul(decimal.NewFromFloat(common.QuotaPerUnit)),
-			)
-		}
-		if quotaErr != nil || quotaToAdd <= 0 {
-			return ErrInvalidTopUpQuota
+		quotaToAdd, quotaErr = topUp.creditedQuota()
+		if quotaErr != nil {
+			return quotaErr
 		}
 
 		var err error
@@ -991,7 +1076,7 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 		}
 
 		userId = topUp.UserId
-		payMoney = topUp.Money
+		payMoney = topUp.PaymentAmount()
 		paymentMethod = topUp.PaymentMethod
 		completed = true
 		return nil
@@ -1045,10 +1130,9 @@ func RechargeCreem(referenceId string, customerEmail string, customerName string
 			return errors.New("invalid top-up order status")
 		}
 
-		// Creem 直接使用 Amount 作为充值额度（整数）
-		quotaToAdd, err = common.WalletQuotaFromDecimalStrict(decimal.NewFromInt(topUp.Amount))
-		if err != nil || quotaToAdd <= 0 {
-			return ErrInvalidTopUpQuota
+		quotaToAdd, err = topUp.creditedQuota()
+		if err != nil {
+			return err
 		}
 
 		// 构建更新字段，优先使用邮箱，如果邮箱为空则使用用户名
@@ -1124,11 +1208,9 @@ func RechargeWaffo(tradeNo string, callerIp string) (err error) {
 			return errors.New("invalid top-up order status")
 		}
 
-		quotaToAdd, err = common.WalletQuotaFromDecimalStrict(
-			decimal.NewFromInt(topUp.Amount).Mul(decimal.NewFromFloat(common.QuotaPerUnit)),
-		)
-		if err != nil || quotaToAdd <= 0 {
-			return ErrInvalidTopUpQuota
+		quotaToAdd, err = topUp.creditedQuota()
+		if err != nil {
+			return err
 		}
 
 		rebateResult, err = completePendingTopUpTx(tx, topUp, quotaToAdd, nil)
@@ -1185,11 +1267,9 @@ func RechargeWaffoPancake(tradeNo string) (err error) {
 			return errors.New("invalid top-up order status")
 		}
 
-		quotaToAdd, err = common.WalletQuotaFromDecimalStrict(
-			decimal.NewFromInt(topUp.Amount).Mul(decimal.NewFromFloat(common.QuotaPerUnit)),
-		)
-		if err != nil || quotaToAdd <= 0 {
-			return ErrInvalidTopUpQuota
+		quotaToAdd, err = topUp.creditedQuota()
+		if err != nil {
+			return err
 		}
 
 		rebateResult, err = completePendingTopUpTx(tx, topUp, quotaToAdd, nil)

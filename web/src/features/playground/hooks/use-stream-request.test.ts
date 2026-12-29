@@ -192,6 +192,74 @@ describe('Messages streams', () => {
     expect(source.closed).toBe(true)
   })
 
+  test('reports silent Claude thinking separately from output, even for empty deltas', async () => {
+    const source = new FakeStreamSource()
+    openSource.mockReturnValueOnce(source)
+    const update = vi.fn()
+    const activity = vi.fn()
+    const complete = vi.fn()
+    await createPlaygroundStream('messages').sendStreamRequest(
+      payload,
+      update,
+      complete,
+      vi.fn(),
+      activity
+    )
+    source.emit('message_start', '{"message":{"content":[]}}')
+    expect(activity).toHaveBeenLastCalledWith('connected')
+    source.emit(
+      'content_block_start',
+      '{"content_block":{"type":"thinking","thinking":""}}'
+    )
+    expect(activity).toHaveBeenLastCalledWith('thinking')
+    source.emit(
+      'message',
+      '{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":""}}'
+    )
+    source.emit(
+      'content_block_delta',
+      '{"delta":{"type":"signature_delta","signature":"private"}}'
+    )
+    expect(update).not.toHaveBeenCalled()
+    expect(complete).not.toHaveBeenCalled()
+    source.emit(
+      'content_block_delta',
+      '{"delta":{"type":"text_delta","text":"function"}}'
+    )
+    expect(update).toHaveBeenCalledExactlyOnceWith('content', 'function')
+    source.emit('message_stop', '{}')
+    source.emit('message_start', '{}')
+    expect(activity).toHaveBeenCalledTimes(2)
+  })
+
+  test('preserves the context window stop reason separately from max_tokens', async () => {
+    const source = new FakeStreamSource()
+    openSource.mockReturnValueOnce(source)
+    const complete = vi.fn()
+    await createPlaygroundStream('messages').sendStreamRequest(
+      {
+        model: 'claude-opus-5-6',
+        stream: true,
+        max_tokens: 128000,
+        messages: [{ role: 'user', content: 'Write code' }],
+      },
+      vi.fn(),
+      complete,
+      vi.fn()
+    )
+    expect(JSON.parse(openSource.mock.lastCall?.[1].payload).max_tokens).toBe(
+      128000
+    )
+    source.emit(
+      'message_delta',
+      '{"delta":{"stop_reason":"model_context_window_exceeded"}}'
+    )
+    source.emit('message_stop', '{}')
+    expect(complete).toHaveBeenCalledWith(
+      expect.objectContaining({ finishReason: 'model_context_window_exceeded' })
+    )
+  })
+
   test.each([
     [
       'error',

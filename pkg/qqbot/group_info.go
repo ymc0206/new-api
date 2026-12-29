@@ -1,6 +1,7 @@
 package qqbot
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 	"slices"
@@ -74,11 +75,22 @@ func (r *Runtime) GroupInfo(ctx context.Context, appID, id string) (GroupInfo, b
 	for len(cache.requests) > 0 && !cache.requests[0].After(now.Add(-time.Minute)) {
 		cache.requests = cache.requests[1:]
 	}
-	if now.Before(cache.limitedUntil) || len(cache.requests) >= 30 {
-		return GroupInfo{Status: "rate_limited"}, true
+	var info GroupInfo
+	for attempt := range 2 {
+		// A retry also consumes a group lookup from QQ's rolling limit.
+		if now.Before(cache.limitedUntil) || len(cache.requests) >= 30 {
+			return GroupInfo{Status: "rate_limited"}, true
+		}
+		cache.requests = append(cache.requests, bot.now())
+		var expired bool
+		info, expired = bot.fetchGroupInfo(ctx, id)
+		if !expired {
+			break
+		}
+		if attempt == 1 || ctx.Err() != nil || bot.ctx.Err() != nil {
+			return info, true
+		}
 	}
-	cache.requests = append(cache.requests, now)
-	info := bot.fetchGroupInfo(ctx, id)
 	if ctx.Err() != nil || bot.ctx.Err() != nil {
 		return GroupInfo{Status: "unavailable"}, true
 	}
@@ -102,40 +114,45 @@ func (r *Runtime) GroupInfo(ctx context.Context, appID, id string) (GroupInfo, b
 	return info, true
 }
 
-func (b *Bot) fetchGroupInfo(ctx context.Context, id string) GroupInfo {
+func (b *Bot) fetchGroupInfo(ctx context.Context, id string) (info GroupInfo, tokenExpired bool) {
 	unavailable := GroupInfo{Status: "unavailable"}
 	token, err := b.token(ctx)
 	if err != nil {
-		return unavailable
+		return unavailable, false
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, b.qqAPI+"/v2/groups/"+id+"/info", nil)
 	if err != nil {
-		return unavailable
+		return unavailable, false
 	}
 	req.Header.Set("Authorization", "QQBot "+token)
 	resp, err := b.qqClient.Do(req)
 	if err != nil {
-		return unavailable
+		return unavailable, false
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusTooManyRequests {
-		return GroupInfo{Status: "rate_limited"}
+		return GroupInfo{Status: "rate_limited"}, false
 	}
 	var data struct {
-		Code        int    `json:"code"`
+		qqAPIError
 		ID          string `json:"group_openid"`
 		Name        string `json:"group_name"`
 		MemberCount *int   `json:"group_member_num"`
 	}
-	if decodeJSONResponse(resp.Body, &data, maxJSONResponse) != nil {
-		return unavailable
+	err = decodeJSONResponse(resp.Body, &data, maxJSONResponse)
+	expired := err == nil && cmp.Or(data.ErrCode, data.Code) == qqTokenExpired
+	if expired || resp.StatusCode == http.StatusUnauthorized {
+		b.invalidateToken(ctx, token)
 	}
-	if data.Code == 11253 {
-		return GroupInfo{Status: "permission_required"}
+	if err != nil || expired {
+		return unavailable, expired
+	}
+	if cmp.Or(data.ErrCode, data.Code) == 11253 {
+		return GroupInfo{Status: "permission_required"}, false
 	}
 	name := strings.TrimSpace(data.Name)
-	if resp.StatusCode != http.StatusOK || data.Code != 0 || data.ID != id || name == "" || len(name) > 512 || (data.MemberCount != nil && *data.MemberCount < 0) {
-		return unavailable
+	if resp.StatusCode != http.StatusOK || data.Code != 0 || data.ErrCode != 0 || data.ID != id || name == "" || len(name) > 512 || (data.MemberCount != nil && *data.MemberCount < 0) {
+		return unavailable, false
 	}
-	return GroupInfo{Status: "available", Name: name, MemberCount: data.MemberCount}
+	return GroupInfo{Status: "available", Name: name, MemberCount: data.MemberCount}, false
 }

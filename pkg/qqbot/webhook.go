@@ -28,9 +28,15 @@ const (
 var challengeToken = regexp.MustCompile(`^[A-Za-z0-9_=-]{1,128}$`)
 
 type groupMessage struct {
-	ID        string            `json:"id"`
-	GroupID   string            `json:"group_openid"`
-	Content   string            `json:"content"`
+	replySeq    int    // Local sequence for replies to the same QQ message.
+	ID          string `json:"id"`
+	GroupID     string `json:"group_openid"`
+	Content     string `json:"content"`
+	Attachments []struct {
+		ContentType string `json:"content_type"`
+		URL         string `json:"url"`
+	} `json:"attachments"`
+	Mentioned bool              `json:"-"`
 	Private   bool              `json:"-"`
 	Admission *groupJoinRequest `json:"-"`
 	Author    struct {
@@ -169,6 +175,10 @@ func (b *Bot) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			case payload.Type != groupAddRobot:
+				event.Mentioned = payload.Type == groupAtMessageCreate
+				if !event.Mentioned {
+					event.Attachments = nil
+				}
 				if err = b.accept(ctx, event); err != nil {
 					w.WriteHeader(http.StatusServiceUnavailable)
 					return

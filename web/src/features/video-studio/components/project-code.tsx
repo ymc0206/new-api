@@ -34,18 +34,27 @@ import {
 import { animationProject } from '../lib/animation-project'
 import type { AnimationProgram, SharedProject } from '../types'
 
-export function ProjectCode(props: { program: AnimationProgram }) {
+export function ProjectCode(props: {
+  program: AnimationProgram
+  initialPath?: string
+}) {
   const { sources } = useMemo(
     () => animationProject(props.program),
     [props.program]
   )
-  return <SourceFiles sources={sources} />
+  return <SourceFiles sources={sources} initialPath={props.initialPath} />
 }
 
-export function SourceFiles({ sources }: { sources: SharedProject['files'] }) {
+export function SourceFiles({
+  sources,
+  initialPath,
+}: {
+  sources: SharedProject['files']
+  initialPath?: string
+}) {
   const { t } = useTranslation()
   const view = useRef<HTMLDivElement>(null)
-  const [path, setPath] = useState(sources[0].path)
+  const [path, setPath] = useState(initialPath ?? sources[0].path)
   const current = sources.find((file) => file.path === path) ?? sources[0]
   const items = sources.map((file) => ({
     value: file.path,

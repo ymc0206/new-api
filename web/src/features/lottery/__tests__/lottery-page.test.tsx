@@ -343,6 +343,49 @@ describe('lottery center', () => {
     }
   })
 
+  test.each([1, 10, 21])(
+    'keeps both ends of the guarantee bar visible at the theme radius for a %i-draw limit',
+    async (limit) => {
+      api.defaults.adapter = async (config) => ({
+        data: {
+          success: true,
+          data: {
+            ...baseStatus,
+            pity_draws_remaining: 1,
+            rules: { ...baseStatus.rules, pity_draw_limit: limit },
+          },
+        },
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        config,
+      })
+      const { findByRole, unmount } = render(
+        <I18nextProvider i18n={i18n}>
+          <Lottery />
+        </I18nextProvider>
+      )
+      try {
+        const progress = await findByRole('progressbar', {
+          name: 'Grand prize guarantee progress',
+        })
+        expect(progress.classList).toContain(
+          '[&_[data-slot=progress-track]]:rounded-lg'
+        )
+        if (limit === 10) {
+          expect(progress.style.maskImage).toContain(
+            'repeating-linear-gradient'
+          )
+          expect(progress.style.maskSize).toBe('calc(100% + 3px) 100%')
+        } else {
+          expect(progress.style.maskImage).toBeFalsy()
+        }
+      } finally {
+        unmount()
+      }
+    }
+  )
+
   test('discloses the configured odds and the guaranteed grand prize rule', async () => {
     api.defaults.adapter = async (config) => ({
       data: {

@@ -26,6 +26,7 @@ import { handleServerError } from '@/lib/handle-server-error'
 import {
   createPlaygroundStream,
   type PlaygroundProtocol,
+  type StreamActivity,
 } from '../../playground/hooks/use-stream-request'
 import { AnimationFileStream } from '../lib/animation-file-stream'
 import { FileInterruption, type RecoveryProgress } from '../lib/file-recovery'
@@ -47,6 +48,8 @@ import {
 
 export const ADAPTIVE_THINKING_REQUIRED =
   'This model requires adaptive thinking. The provider rejected the reasoning setting.'
+const CONTEXT_WINDOW_EXCEEDED =
+  'The model ran out of context window space. Shorten the input or use a model with a larger context window.'
 
 const ANIMATION_CODE_ERROR_MESSAGES = new Set([
   ADAPTIVE_THINKING_REQUIRED,
@@ -56,6 +59,7 @@ const ANIMATION_CODE_ERROR_MESSAGES = new Set([
   'Generation was interrupted',
   'Upstream reported a stream error',
   'The selected model returned an empty response.',
+  CONTEXT_WINDOW_EXCEEDED,
   'The generated animation code is too large.',
   'The model omitted the soundtrack. Try again or request a silent video.',
   'The generated animation must start with a valid video specification.',
@@ -68,6 +72,7 @@ const ANIMATION_CODE_ERROR_MESSAGES = new Set([
 ])
 
 export type AnimationProtocol = 'auto' | PlaygroundProtocol
+export type FileWait = { startedAt: number; activity?: StreamActivity }
 
 export function animationProtocolForModel(model: string): PlaygroundProtocol {
   const name = model.trim().split('/').pop() ?? ''
@@ -84,7 +89,9 @@ interface StudioState extends StudioDraft {
   recovery: RecoveryProgress | null
   editorOpen: boolean
   draft: AnimationDraft | null
+  pendingCode: string
   received: AnimationFileStream['received']
+  waiting: FileWait | null
   cancelGeneration: (() => void) | null
   runningModel: string
   undoWork: StudioDraft['work']
@@ -92,6 +99,8 @@ interface StudioState extends StudioDraft {
     message: string
     request: GenerationRequest
     checkpoint: ProjectCheckpoint
+    retriesExhausted: boolean
+    outputLimit: boolean
     filename: string
     position?: string
     status?: string
@@ -108,9 +117,11 @@ type GenerationRequest = ProjectRequest & {
 const idle = {
   recovery: null,
   draft: null,
+  pendingCode: '',
   cancelGeneration: null,
   runningModel: '',
   received: { reasoning: 0, content: 0 },
+  waiting: null,
 }
 
 function createStudioWorkspace() {
@@ -191,10 +202,17 @@ export function useAnimationGeneration(userId: number) {
     })
     let status: string | undefined
     let requestId: string | undefined
+    let recoveryAttempts = 0
     let stream = new AnimationFileStream()
     try {
       const program = await generateProject(
-        project,
+        {
+          ...project,
+          protocol,
+          cacheScenePrefix:
+            protocol === 'messages' &&
+            animationProtocolForModel(request.model) === 'messages',
+        },
         async (payload, file, prefix) => {
           signal.throwIfAborted()
           requestId = undefined
@@ -202,13 +220,17 @@ export function useAnimationGeneration(userId: number) {
           filename = file?.filename ?? 'shared.js'
           const recovery = store.getState().recovery
           stream = new AnimationFileStream(prefix)
-          if (file) {
-            update({
-              draft: { ...file, code: stream.source },
-              received: stream.received,
-              recovery: recovery?.filename === filename ? recovery : null,
-            })
-          }
+          const startedAt = Date.now()
+          const draft = file
+            ? { ...file, code: stream.source }
+            : readAnimationDraft(stream.source)
+          update({
+            draft,
+            pendingCode: draft ? '' : stream.source.slice(-640),
+            received: stream.received,
+            waiting: { startedAt },
+            recovery: recovery?.filename === filename ? recovery : null,
+          })
           let timer: number | undefined
           // SSE setup finishes before the file. Wait for the response's terminal event.
           let abort: () => void
@@ -218,6 +240,11 @@ export function useAnimationGeneration(userId: number) {
             // The fallback applies only to the project the user chose to retry.
             // Omit the field entirely. "none" is an explicit disable request.
             if (checkpoint.useModelDefaults) delete payload.reasoning_effort
+            checkpoint.loweredFrom =
+              payload.reasoning_effort === 'low' &&
+              request.reasoning_effort !== 'low'
+                ? request.reasoning_effort
+                : undefined
             void sendStreamRequest(
               payload,
               (type, chunk) => {
@@ -233,22 +260,36 @@ export function useAnimationGeneration(userId: number) {
                 timer = window.setTimeout(() => {
                   timer = undefined
                   if (!signal.aborted) {
+                    const source = stream.source
                     const draft = file
-                      ? { ...file, code: stream.source }
-                      : readAnimationDraft(stream.source)
+                      ? { ...file, code: source }
+                      : readAnimationDraft(source)
                     if (draft && !file) {
                       applyStoryboardTiming(draft.spec, request.instruction)
                     }
-                    update({ received: stream.received, draft })
+                    update({
+                      received: stream.received,
+                      draft,
+                      pendingCode: draft ? '' : source.slice(-640),
+                      waiting: stream.hasOutput
+                        ? null
+                        : store.getState().waiting,
+                    })
                   }
                 }, 100)
               },
               (info) => {
                 requestId = info?.requestId
-                if (info?.finishReason === 'length') {
+                if (info?.finishReason === 'model_context_window_exceeded') {
+                  reject(new Error(CONTEXT_WINDOW_EXCEEDED))
+                } else if (info?.finishReason === 'length') {
                   reject(
                     new FileInterruption(
-                      'The model reached its output limit before finishing the file.',
+                      payload.reasoning_effort &&
+                        payload.reasoning_effort !== 'low' &&
+                        stream.source.trim() === (prefix ?? '').trim()
+                        ? 'The model reached its output limit without returning new code. Try a lower reasoning level.'
+                        : 'The model reached its output limit before finishing the file.',
                       stream.source,
                       true
                     )
@@ -305,6 +346,11 @@ export function useAnimationGeneration(userId: number) {
                 } else {
                   reject(new Error(message))
                 }
+              },
+              (activity) => {
+                if (!signal.aborted && !stream.hasOutput) {
+                  update({ waiting: { startedAt, activity } })
+                }
               }
             )?.catch(reject)
           })
@@ -316,7 +362,10 @@ export function useAnimationGeneration(userId: number) {
         checkpoint,
         signal,
         state.autoRecover
-          ? (recovery) => update({ recovery, received: stream.received })
+          ? (recovery) => {
+              recoveryAttempts = recovery.attempt
+              update({ recovery, received: stream.received })
+            }
           : undefined
       )
       if (signal.aborted) return
@@ -361,7 +410,10 @@ export function useAnimationGeneration(userId: number) {
         checkpoint.correction = {
           filename,
           code: stream.source,
-          reason: [message, sourceError?.position].filter(Boolean).join(' '),
+          reason:
+            interrupted && error.limit
+              ? 'The previous attempt ran out of output tokens. Commit to the planned design and start writing code immediately.'
+              : [message, sourceError?.position].filter(Boolean).join(' '),
         }
       }
       if (!known) {
@@ -372,6 +424,8 @@ export function useAnimationGeneration(userId: number) {
         editorOpen: true,
         received: stream.received,
         failure: {
+          retriesExhausted: recoveryAttempts === 2,
+          outputLimit: interrupted && error.limit,
           requestId,
           position: sourceError?.position,
           message: known ? message : 'Animation code generation failed.',

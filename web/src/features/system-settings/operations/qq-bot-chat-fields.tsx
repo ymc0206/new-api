@@ -115,6 +115,11 @@ export function QQBotChatFields(props: { settings: QQBotSettings }) {
   const { t } = useTranslation()
   const form = useFormContext<QQBotFormValues>()
   const source = useWatch({ control: form.control, name: 'chat_source' })
+  const reasoningOptions = [
+    { value: 'low', label: t('Low') },
+    { value: 'medium', label: t('Medium') },
+    { value: 'high', label: t('High') },
+  ]
   const submitting = form.formState.isSubmitting
   const change = { shouldDirty: true }
   const sources = {
@@ -148,8 +153,9 @@ export function QQBotChatFields(props: { settings: QQBotSettings }) {
                     | undefined
                   if (!next || next === field.value) return
                   field.onChange(next)
+                  form.setValue('ai_admission_enabled', false, change)
+                  form.setValue('chat_reasoning_effort', 'low', change)
                   form.setValue('chat_token_id', 0, change)
-                  form.setValue('chat_group', '', change)
                   form.setValue('chat_model', '', change)
                   form.setValue('chat_base_url', '', change)
                   form.setValue('chat_key', '', change)
@@ -205,6 +211,48 @@ export function QQBotChatFields(props: { settings: QQBotSettings }) {
                   ))}
                 </SelectContent>
               </Select>
+              <FormDescription className='text-xs leading-5 wrap-anywhere'>
+                {t(
+                  'The model provider may receive questions, attached images and recent messages from the same group member. Usage may incur charges.'
+                )}
+              </FormDescription>
+            </FormItem>
+          )}
+        />
+      )}
+      {source !== 'disabled' && (
+        <FormField
+          control={form.control}
+          name='chat_reasoning_effort'
+          render={({ field }) => (
+            <FormItem className='min-w-0 content-start'>
+              <FormLabel>{t('Reasoning Effort')}</FormLabel>
+              <Select
+                value={field.value}
+                items={reasoningOptions}
+                disabled={submitting}
+                onValueChange={(value) => {
+                  if (value) field.onChange(value)
+                }}
+              >
+                <FormControl>
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                </FormControl>
+                <SelectContent>
+                  {reasoningOptions.map(({ value, label }) => (
+                    <SelectItem key={value} value={value}>
+                      {label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <FormDescription className='text-xs leading-5 wrap-anywhere'>
+                {t(
+                  'Supported levels vary by model. Higher effort may increase latency and cost.'
+                )}
+              </FormDescription>
             </FormItem>
           )}
         />
@@ -295,7 +343,7 @@ function QQBotExternalFields(props: { settings: QQBotSettings }) {
         control={form.control}
         name='chat_model'
         render={({ field }) => (
-          <FormItem className='min-w-0 content-start'>
+          <FormItem className='col-span-full min-w-0 content-start'>
             <FormLabel>{t('Model')}</FormLabel>
             <div className='flex flex-wrap items-start gap-2'>
               <div className='min-w-0 flex-1 basis-40'>
@@ -320,7 +368,6 @@ function QQBotExternalFields(props: { settings: QQBotSettings }) {
               </div>
               <Button
                 type='button'
-
                 variant='outline'
                 disabled={
                   submitting ||
@@ -360,9 +407,9 @@ function QQBotBuiltinFields(props: { settings: QQBotSettings }) {
   const { t } = useTranslation()
   const form = useFormContext<QQBotFormValues>()
   const userID = useAuthStore((state) => state.auth.user?.id)
-  const [tokenID, group, protocol] = useWatch({
+  const [tokenID, protocol] = useWatch({
     control: form.control,
-    name: ['chat_token_id', 'chat_group', 'chat_protocol'],
+    name: ['chat_token_id', 'chat_protocol'],
   })
   const keys = useInfiniteQuery({
     queryKey: ['qq-bot-api-keys', userID],
@@ -380,34 +427,72 @@ function QQBotBuiltinFields(props: { settings: QQBotSettings }) {
   const selected = useQuery({
     queryKey: ['qq-bot-api-key', userID, tokenID],
     queryFn: async () => requireServerSuccess(await getApiKey(tokenID)).data,
-    enabled: tokenID > 0 && !items.some((key) => key.id === tokenID),
-  })
-  const options = useQuery({
-    queryKey: ['qq-bot-chat-options', userID, tokenID, group, protocol],
-    enabled: tokenID > 0,
-    queryFn: async ({ signal }) => {
-      const response = await api.get<{
-        success: boolean
-        data: { groups: string[]; models: string[] }
-      }>('/api/option/qqbot/chat-options', {
-        signal,
-        params: { token_id: tokenID, group, protocol },
-      })
-      return requireServerSuccess(response.data).data
-    },
+    enabled:
+      tokenID > 0 &&
+      !keys.isPending &&
+      !items.some((key) => key.id === tokenID),
+    retry: false,
+    meta: { errorToast: false },
   })
   if (selected.data && !items.some((key) => key.id === selected.data?.id)) {
     items.unshift(selected.data)
   }
-  const keyOptions = items
-    .filter(
-      (key) => key.status === API_KEY_STATUS.ENABLED || key.id === tokenID
+  const now = Math.floor(Date.now() / 1000)
+  const keyOptions = items.map((key) => {
+    let description: string | undefined
+    if (
+      key.status === API_KEY_STATUS.EXPIRED ||
+      (key.expired_time !== -1 && key.expired_time < now)
+    ) {
+      description = t('Expired')
+    } else if (key.status === API_KEY_STATUS.EXHAUSTED) {
+      description = t('Exhausted')
+    } else if (key.status !== API_KEY_STATUS.ENABLED) {
+      description = t('Disabled')
+    } else if (key.unlimited_quota) {
+      description = t(
+        'Set a quota limit for this API key before using it for QQ chat.'
+      )
+    } else if (key.remain_quota <= 0) {
+      description = t('Exhausted')
+    } else if (key.routing_template_available === false) {
+      description = t('Routing template is unavailable')
+    }
+    return {
+      value: String(key.id),
+      label: key.name,
+      description,
+      disabled: !!description,
+    }
+  })
+  const currentKey = keyOptions.find((key) => key.value === String(tokenID))
+  const eligible = !!currentKey && !currentKey.disabled
+  const options = useQuery({
+    queryKey: ['qq-bot-chat-options', userID, tokenID, protocol],
+    enabled: eligible,
+    retry: false,
+    meta: { errorToast: false },
+    queryFn: async ({ signal }) => {
+      const response = await api.get<{
+        success: boolean
+        data: { models: string[] }
+      }>('/api/option/qqbot/chat-options', {
+        signal,
+        params: { token_id: tokenID, protocol },
+      })
+      return requireServerSuccess(response.data).data
+    },
+  })
+  let keyError = currentKey?.description
+  if (!currentKey && tokenID > 0 && (selected.isError || selected.isSuccess)) {
+    keyError = t('The selected API key is unavailable.')
+  } else if (eligible && options.isError) {
+    keyError = getServerErrorMessage(
+      options.error,
+      t('The selected API key is unavailable.')
     )
-    .map((key) => ({ value: String(key.id), label: key.name }))
-  const groupOptions = (options.data?.groups ?? []).map((name) => ({
-    value: name,
-    label: name,
-  }))
+  }
+  const available = eligible && options.isSuccess && !options.isFetching
   const modelOptions = (options.data?.models ?? []).map((name) => ({
     value: name,
     label: name,
@@ -419,7 +504,7 @@ function QQBotBuiltinFields(props: { settings: QQBotSettings }) {
         control={form.control}
         name='chat_token_id'
         render={({ field }) => (
-          <FormItem>
+          <FormItem className='min-w-0 content-start'>
             <FormLabel>{t('API Key')}</FormLabel>
             <FormControl>
               <Combobox
@@ -431,16 +516,24 @@ function QQBotBuiltinFields(props: { settings: QQBotSettings }) {
                   const id = Number(value)
                   if (!id || id === field.value) return
                   field.onChange(id)
-                  form.setValue('chat_group', '', { shouldDirty: true })
                   form.setValue('chat_model', '', { shouldDirty: true })
                 }}
               />
             </FormControl>
-            <FormDescription className='text-xs leading-5 wrap-anywhere'>
-              {t(
-                'All allowed QQ groups use this key. Choose a dedicated API key with a quota to limit their combined usage.'
-              )}
-            </FormDescription>
+            {keyError ? (
+              <p
+                className='text-destructive text-xs leading-5 wrap-anywhere'
+                role='alert'
+              >
+                {keyError}
+              </p>
+            ) : (
+              <FormDescription className='text-xs leading-5 wrap-anywhere'>
+                {t(
+                  'All allowed QQ groups use this key. Choose a dedicated API key with a quota to limit their combined usage.'
+                )}
+              </FormDescription>
+            )}
             {keys.hasNextPage && (
               <Button
                 type='button'
@@ -466,50 +559,29 @@ function QQBotBuiltinFields(props: { settings: QQBotSettings }) {
           </FormItem>
         )}
       />
-      <div className='col-span-full grid items-start gap-4 @min-[52rem]:grid-cols-2 @min-[52rem]:gap-x-12'>
-        <FormField
-          control={form.control}
-          name='chat_group'
-          render={({ field }) => (
-            <FormItem>
-              <FormLabel>{t('Group')}</FormLabel>
-              <FormControl>
-                <Combobox
-                  value={field.value}
-                  options={groupOptions}
-                  disabled={submitting || !tokenID || options.isFetching}
-                  placeholder={t('Select group')}
-                  onValueChange={(value) => {
-                    if (!value || value === field.value) return
-                    field.onChange(value)
-                    form.setValue('chat_model', '', { shouldDirty: true })
-                  }}
-                />
-              </FormControl>
-              <FormMessage />
-            </FormItem>
-          )}
-        />
-        <FormField
-          control={form.control}
-          name='chat_model'
-          render={({ field }) => (
-            <FormItem>
-              <FormLabel>{t('Model')}</FormLabel>
-              <FormControl>
-                <Combobox
-                  value={field.value}
-                  options={modelOptions}
-                  disabled={submitting || !group || options.isFetching}
-                  placeholder={t('Select model')}
-                  onValueChange={(value) => field.onChange(value ?? '')}
-                />
-              </FormControl>
-              <FormMessage />
-            </FormItem>
-          )}
-        />
-      </div>
+      <FormField
+        control={form.control}
+        name='chat_model'
+        render={({ field }) => (
+          <FormItem className='min-w-0 content-start'>
+            <FormLabel>{t('Model')}</FormLabel>
+            <FormControl>
+              <Combobox
+                value={field.value}
+                options={modelOptions}
+                disabled={submitting || !available || modelOptions.length === 0}
+                placeholder={
+                  available && !modelOptions.length
+                    ? t('No available models')
+                    : t('Select model')
+                }
+                onValueChange={(value) => field.onChange(value ?? '')}
+              />
+            </FormControl>
+            <FormMessage />
+          </FormItem>
+        )}
+      />
     </>
   )
 }

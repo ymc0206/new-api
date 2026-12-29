@@ -115,6 +115,7 @@ type RelayRequestSample struct {
 	RequestId string
 	UseTime   int
 	Group     string
+	ModelName string
 	TTFTMs    int64
 }
 
@@ -126,7 +127,7 @@ func VisitSiteRequestSamples(start, end int64, visit func(RelayRequestSample)) e
 		order = clickHouseLogOrder("")
 	}
 	rows, err := applyUserVisibleLogFilter(LOG_DB.Model(&Log{}), "other").
-		Select("created_at", "type", "request_id", "use_time", "group", "is_stream", "other").
+		Select("created_at", "type", "request_id", "use_time", "group", "model_name", "is_stream", "other").
 		Where("created_at >= ? AND created_at <= ? AND type IN ? AND request_id <> ''", start, end, []int{LogTypeConsume, LogTypeError}).
 		Where("token_id > 0 OR token_name IS NULL OR token_name <> ?", "Model test").
 		Order(order).
@@ -139,14 +140,15 @@ func VisitSiteRequestSamples(start, end int64, visit func(RelayRequestSample)) e
 	// Read log metadata one row at a time and retain only the first-token timing.
 	for rows.Next() {
 		var sample RelayRequestSample
-		var group sql.NullString
+		var group, modelName sql.NullString
 		var stream sql.NullBool
 		var useTime sql.NullInt64
 		var other sql.RawBytes
-		if err := rows.Scan(&sample.CreatedAt, &sample.Type, &sample.RequestId, &useTime, &group, &stream, &other); err != nil {
+		if err := rows.Scan(&sample.CreatedAt, &sample.Type, &sample.RequestId, &useTime, &group, &modelName, &stream, &other); err != nil {
 			return err
 		}
 		sample.Group = group.String
+		sample.ModelName = modelName.String
 		sample.UseTime = int(useTime.Int64)
 		if sample.Type == LogTypeConsume && stream.Bool && len(other) > 0 {
 			var timing struct {

@@ -64,9 +64,11 @@ func (h QQBotSettings) Update(c *gin.Context) {
 			common.ApiErrorStatus(c, http.StatusBadRequest, err)
 			return
 		}
-		if !slices.Contains(groups, settings.ChatGroup) ||
-			!qqBotModelAvailable(token, settings.ChatGroup, settings.ChatModel, qqbot.ChatPath(settings.ChatProtocol)) {
-			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("The selected model is unavailable for this API key and group."))
+		path := qqbot.ChatPath(settings.ChatProtocol)
+		if !slices.ContainsFunc(groups, func(group string) bool {
+			return qqBotModelAvailable(token, group, settings.ChatModel, path)
+		}) {
+			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("The selected model is unavailable for this API key."))
 			return
 		}
 	}
@@ -100,17 +102,18 @@ func (h QQBotSettings) ChatOptions(c *gin.Context) {
 		common.ApiErrorStatus(c, http.StatusBadRequest, err)
 		return
 	}
+	seen := make(map[string]bool)
 	models := []string{}
-	group := c.Query("group")
-	if group != "" && slices.Contains(groups, group) {
-		for _, modelName := range model.GetGroupEnabledModels(group) {
-			if qqBotModelAvailable(token, group, modelName, path) {
-				models = append(models, modelName)
+	for _, group := range groups {
+		for _, name := range model.GetGroupEnabledModels(group) {
+			if !seen[name] && qqBotModelAvailable(token, group, name, path) {
+				seen[name] = true
+				models = append(models, name)
 			}
 		}
-		slices.Sort(models)
 	}
-	common.ApiSuccess(c, gin.H{"groups": groups, "models": models})
+	slices.Sort(models)
+	common.ApiSuccess(c, gin.H{"models": models})
 }
 
 func (h QQBotSettings) DiscoveredGroups(c *gin.Context) {
@@ -164,16 +167,30 @@ func (h QQBotSettings) ExternalModels(c *gin.Context) {
 func qqBotTokenGroups(ownerID, tokenID int) (*model.Token, []string, error) {
 	unavailable := common.NewMessage("The selected API key is unavailable.")
 	token, err := model.GetTokenByIds(tokenID, ownerID)
-	if err != nil || token.Status != common.TokenStatusEnabled || token.UnlimitedQuota || token.RemainQuota <= 0 ||
-		(token.ExpiredTime != -1 && token.ExpiredTime < common.GetTimestamp()) {
-		return nil, nil, unavailable
-	}
-	token, err = token.ResolveRoutingTemplate()
 	if err != nil {
 		return nil, nil, unavailable
 	}
+	switch {
+	case token.Status == common.TokenStatusExpired || (token.ExpiredTime != -1 && token.ExpiredTime < common.GetTimestamp()):
+		return nil, nil, common.NewMessage("Expired")
+	case token.Status == common.TokenStatusExhausted:
+		return nil, nil, common.NewMessage("Exhausted")
+	case token.Status != common.TokenStatusEnabled:
+		return nil, nil, common.NewMessage("Disabled")
+	case token.UnlimitedQuota:
+		return nil, nil, common.NewMessage("Set a quota limit for this API key before using it for QQ chat.")
+	case token.RemainQuota <= 0:
+		return nil, nil, common.NewMessage("Exhausted")
+	}
+	token, err = token.ResolveRoutingTemplate()
+	if err != nil {
+		return nil, nil, common.NewMessage("Routing template is unavailable")
+	}
 	owner, err := model.GetUserCache(ownerID)
 	if err != nil || owner.Status != common.UserStatusEnabled {
+		return nil, nil, unavailable
+	}
+	if _, err := middleware.ResolveTokenUsingGroup(token, owner.Group); err != nil {
 		return nil, nil, unavailable
 	}
 	groups, err := service.TokenModelGroups(token, owner.Group)

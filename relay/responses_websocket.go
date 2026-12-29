@@ -40,6 +40,21 @@ import (
 const responsesWSEventTypeResponseCreate = "response.create"
 const responsesWSWriteTimeout = 30 * time.Second
 
+// responsesWSEventStartsOutput reports whether an upstream Responses
+// WebSocket event starts the response's output rather than only announcing
+// its lifecycle. The created/in-progress events arrive before prefill completes
+// and must not be recorded as TTFT-like first response time.
+func responsesWSEventStartsOutput(eventType string) bool {
+	switch eventType {
+	case "", "error",
+		"response.created", "response.in_progress",
+		"response.completed", "response.done", "response.failed", "response.incomplete", "response.cancelled", "response.canceled":
+		return false
+	default:
+		return true
+	}
+}
+
 // ResponsesWSRequestRunner executes the existing authentication and rate-limit
 // middleware around one complete request, without a second HTTP connection.
 type ResponsesWSRequestRunner func(*http.Request, string, func(*gin.Context) *types.NewAPIError) *types.NewAPIError
@@ -531,9 +546,6 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				if event.Response != nil && event.Response.ID != "" && event.Response.ID == s.lastResponseID {
 					continue
 				}
-				if info.IsFirstResponsePending() && helper.ResponsesEventHasOutput(&event.ResponsesStreamResponse) {
-					info.SetFirstResponseTime()
-				}
 				if event.Type == "error" {
 					var rejection responsesWSErrorEvent
 					_ = common.Unmarshal(incoming.body, &rejection)
@@ -597,10 +609,12 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 						responseID = event.Response.ID
 					}
 				}
+				if info.IsFirstResponsePending() && responsesWSEventStartsOutput(event.Type) && helper.ResponsesEventHasOutput(&event.ResponsesStreamResponse) {
+					info.SetFirstResponseTime()
+				}
 				accumulator.Observe(&event.ResponsesStreamResponse, incoming.body)
 			}
-			switch event.Type {
-			case "response.completed", "response.done", "response.incomplete", "response.failed", "response.cancelled", "response.canceled":
+			if event.IsTerminal() {
 				if event.Response != nil {
 					s.lastResponseID = event.Response.ID
 				}

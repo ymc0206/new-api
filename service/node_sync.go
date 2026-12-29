@@ -200,7 +200,9 @@ func syncNodeTopics(ctx context.Context) bool {
 		}
 		nodeSync.states[topic] = state
 		nodeSync.mu.Unlock()
-		if err != nil && state.Error != previousError {
+		if err == nil {
+			model.NotifyCatalogChange(topic)
+		} else if state.Error != previousError {
 			common.SysError(common.LogText("failed to reload sync topic %s: %v", topic, err))
 		}
 	}

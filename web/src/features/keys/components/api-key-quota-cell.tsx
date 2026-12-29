@@ -22,6 +22,7 @@ import { QuotaDetailsPopover } from '@/components/quota-details-popover'
 import { Progress } from '@/components/ui/progress'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatQuotaWithCurrency, getCurrencyDisplay } from '@/lib/currency'
+import { formatTimestamp } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
@@ -41,7 +42,7 @@ export function ApiKeyQuotaCell(props: ApiKeyQuotaCellProps) {
   const quotaUnit = currency.kind === 'tokens' ? t('Tokens') : currency.symbol
   const used = props.apiKey.used_quota
   const remaining = props.apiKey.remain_quota
-  const total = used + remaining
+  const total = props.apiKey.quota_limit || used + remaining
   const hasProgress = !props.apiKey.unlimited_quota && total > 0
   const percentage = hasProgress
     ? Math.min(100, Math.max(0, (remaining / total) * 100))
@@ -87,6 +88,25 @@ export function ApiKeyQuotaCell(props: ApiKeyQuotaCellProps) {
     })
   }
 
+  let description = t(
+    'Total = used + remaining. It is not an initial allocation or a periodic budget; changing the remaining quota changes the total and percentage.'
+  )
+  if (props.apiKey.unlimited_quota) {
+    description = t(
+      'This API key has no quota limit. Requests still require available wallet or subscription quota.'
+    )
+  } else if (props.apiKey.quota_limit) {
+    description = t(
+      'The percentage uses the current quota limit. Used amount includes previous periods.'
+    )
+    if (props.apiKey.quota_next_reset_at) {
+      details.push({
+        label: t('Next reset'),
+        value: formatTimestamp(props.apiKey.quota_next_reset_at),
+      })
+    }
+  }
+
   return (
     <QuotaDetailsPopover
       title={`${t('Quota')} (${quotaUnit})`}
@@ -96,15 +116,7 @@ export function ApiKeyQuotaCell(props: ApiKeyQuotaCellProps) {
           : triggerLabel
       }
       details={details}
-      description={
-        props.apiKey.unlimited_quota
-          ? t(
-              'This API key has no quota limit. Requests still require available wallet or subscription quota.'
-            )
-          : t(
-              'Total = used + remaining. It is not an initial allocation or a periodic budget; changing the remaining quota changes the total and percentage.'
-            )
-      }
+      description={description}
       className={
         props.variant === 'card' ? 'space-y-2.5' : 'max-w-45 space-y-1.5'
       }

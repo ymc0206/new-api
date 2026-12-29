@@ -79,6 +79,21 @@ func TestUpdateGroupSettingsAndReferencesRenamesLiveGroupReferences(t *testing.T
 	verifyGroupRenameLiveReferences(t, db)
 }
 
+func TestUpdateGroupSettingsPublishesCommittedChanges(t *testing.T) {
+	setupGroupRenameTestDatabase(t)
+	var changes []string
+	SetCatalogChangeNotifier(func(topic string) { changes = append(changes, topic) })
+	defer SetCatalogChangeNotifier(nil)
+
+	require.NoError(t, UpdateGroupSettingsAndReferences(map[string]string{"GroupRatio": `{"default":1,"vip":2}`}, nil))
+	assert.Equal(t, []string{SyncTopicOptions}, changes)
+	assert.Equal(t, 2.0, ratio_setting.GetGroupRatio("vip"))
+	changes = nil
+	require.NoError(t, UpdateGroupSettingsAndReferences(map[string]string{"GroupRatio": `{"default":1,"pro":3}`}, map[string]string{"vip": "pro"}))
+	assert.Equal(t, []string{SyncTopicOptions}, changes)
+	assert.Equal(t, 3.0, ratio_setting.GetGroupRatio("pro"))
+}
+
 func verifyGroupRenameLiveReferences(t *testing.T, db *gorm.DB) {
 	t.Helper()
 	versionQuery := "SELECT VERSION()"
@@ -365,12 +380,16 @@ func TestUpdateGroupSettingsAndReferencesRollsBackWhenTokenRoutingIsMalformed(t 
 		AutoGroups: `not-json`,
 	}).Error)
 
+	var changes []string
+	SetCatalogChangeNotifier(func(topic string) { changes = append(changes, topic) })
+	defer SetCatalogChangeNotifier(nil)
 	err := UpdateGroupSettingsAndReferences(
 		map[string]string{"GroupRatio": `{"pro":1}`},
 		map[string]string{"vip": "pro"},
 	)
 
 	require.Error(t, err)
+	assert.Empty(t, changes)
 	require.NoError(t, db.First(&user, user.Id).Error)
 	assert.Equal(t, "vip", user.Group)
 	var option Option

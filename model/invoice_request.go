@@ -120,13 +120,14 @@ func CreateInvoiceRequest(userId int, input InvoiceApplicationInput) (*InvoiceRe
 		}
 		total := decimal.Zero
 		for _, order := range orders {
-			if order.Status != common.TopUpStatusSuccess || order.InvoiceStatus == TopUpInvoiceStatusIssued || order.Money <= 0 || math.IsNaN(order.Money) || math.IsInf(order.Money, 0) {
+			money := order.PaymentAmount()
+			if order.Status != common.TopUpStatusSuccess || order.InvoiceStatus == TopUpInvoiceStatusIssued || money <= 0 || math.IsNaN(money) || math.IsInf(money, 0) {
 				return ErrInvoiceRequestOrders
 			}
 			if settings.ApplicationDays > 0 && (order.CompleteTime <= 0 || order.CompleteTime < request.CreatedAt-int64(settings.ApplicationDays)*86400 || order.CompleteTime > request.CreatedAt) {
 				return common.NewMessage("Orders must be paid within the last {{days}} days", map[string]any{"days": settings.ApplicationDays})
 			}
-			total = total.Add(decimal.NewFromFloat(order.Money))
+			total = total.Add(decimal.NewFromFloat(money))
 		}
 		if total.LessThan(decimal.NewFromFloat(settings.MinimumAmount)) {
 			return common.NewMessage("Invoice amount must be at least {{amount}}", map[string]any{"amount": strconv.FormatFloat(settings.MinimumAmount, 'f', -1, 64)})
@@ -143,7 +144,7 @@ func CreateInvoiceRequest(userId int, input InvoiceApplicationInput) (*InvoiceRe
 		}
 		for _, order := range orders {
 			id := order.Id
-			request.Orders = append(request.Orders, InvoiceRequestOrder{RequestId: request.Id, TopUpId: id, ActiveTopUpId: &id, TradeNo: order.TradeNo, Money: order.Money})
+			request.Orders = append(request.Orders, InvoiceRequestOrder{RequestId: request.Id, TopUpId: id, ActiveTopUpId: &id, TradeNo: order.TradeNo, Money: order.PaymentAmount()})
 		}
 		return tx.Create(&request.Orders).Error
 	})
@@ -237,7 +238,7 @@ func ProcessInvoiceRequest(id, operatorId int, input InvoiceProcessInput) (*Invo
 				return ErrInvoiceRequestOrders
 			}
 			for i, order := range orders {
-				if order.Status != common.TopUpStatusSuccess || order.InvoiceStatus == TopUpInvoiceStatusIssued || order.Money != request.Orders[i].Money {
+				if order.Status != common.TopUpStatusSuccess || order.InvoiceStatus == TopUpInvoiceStatusIssued || order.PaymentAmount() != request.Orders[i].Money {
 					return ErrInvoiceRequestOrders
 				}
 			}
@@ -281,7 +282,7 @@ func GetInvoiceEligibleOrders(userId int, page *common.PageInfo, filter InvoiceS
 		return err
 	}
 	pending := DB.Model(&InvoiceRequestOrder{}).Select("active_top_up_id").Where("active_top_up_id IS NOT NULL")
-	query := DB.Model(&TopUp{}).Where("user_id = ? AND status = ? AND money > 0", userId, common.TopUpStatusSuccess).
+	query := DB.Model(&TopUp{}).Where("user_id = ? AND status = ? AND COALESCE(checkout_money, money) > 0", userId, common.TopUpStatusSuccess).
 		Where("(invoice_status IS NULL OR invoice_status <> ?)", TopUpInvoiceStatusIssued).
 		Where("id NOT IN (?)", pending)
 	settings, err := GetInvoiceSettings()
@@ -310,6 +311,9 @@ func GetInvoiceEligibleOrders(userId int, page *common.PageInfo, filter InvoiceS
 		return err
 	}
 	page.SetTotal(int(count))
+	for i := range orders {
+		orders[i].Money = orders[i].PaymentAmount()
+	}
 	page.SetItems(orders)
 	return nil
 }

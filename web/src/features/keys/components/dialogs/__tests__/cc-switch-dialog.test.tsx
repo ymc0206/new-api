@@ -75,7 +75,9 @@ function renderDialog(
   siteTitle = '测试站点',
   apiEndpoints: string[] = [],
   logo: string | null = '/site-logo.png',
-  quota = { unlimited_quota: false, allow_user_quota_query: true }
+  quota = { unlimited_quota: false, allow_user_quota_query: true },
+  group = '',
+  groupRouteConfig = ''
 ) {
   queryClient.setQueryData(STATUS_QUERY_KEY, {
     system_name: siteTitle,
@@ -93,7 +95,12 @@ function renderDialog(
       <CCSwitchDialog
         open
         onOpenChange={vi.fn()}
-        token={{ id: 42, ...quota }}
+        token={{
+          id: 42,
+          ...quota,
+          group,
+          group_route_config: groupRouteConfig,
+        }}
         tokenKey='test-only'
       />
     </QueryClientProvider>
@@ -443,13 +450,85 @@ describe('CC Switch model selection', () => {
     expect(images.queryByRole('button', { name: 'gpt-image-chat' })).toBeNull()
   })
 
-  it('assigns Codex tool and speed preferences to individual models and allows opting out', async () => {
+  it('defaults to the bundled Codex catalog and imports the short group name', async () => {
+    renderDialog(
+      ['gpt-6.1-sol'],
+      '云棉 API',
+      [],
+      'https://yunmian.tech/icon',
+      undefined,
+      ' codex-pro '
+    )
+    const user = userEvent.setup()
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    await user.click(screen.getByRole('radio', { name: 'Codex' }))
+    const sync = screen.getByRole('switch', {
+      name: 'Sync available models with Codex',
+    })
+    expect(sync).not.toBeChecked()
+    expect(screen.queryByRole('button', { name: 'Model options' })).toBeNull()
+    expect(screen.getByRole('textbox', { name: 'Name' })).toHaveValue(
+      '云棉 API · codex-pro'
+    )
+    await user.click(screen.getByRole('combobox', { name: 'Primary Model' }))
+    await user.click(screen.getByRole('option', { name: 'gpt-6.1-sol' }))
+    await user.click(screen.getByRole('button', { name: 'Open CC Switch' }))
+    const params = new URL(String(open.mock.calls[0][0])).searchParams
+    expect(params.get('name')).toBe('云棉 API · codex-pro')
+    expect(params.get('model')).toBe('gpt-6.1-sol')
+    expect(atob(params.get('config') ?? '')).not.toContain('model_catalog_url')
+    expect(params.get('iconUrl')).toBe('https://yunmian.tech/loading-logo.jpg')
+    await user.click(sync)
+    await user.click(screen.getByRole('radio', { name: 'Claude Code' }))
+    await user.click(screen.getByRole('radio', { name: 'Codex' }))
+    expect(
+      screen.getByRole('switch', { name: 'Sync available models with Codex' })
+    ).not.toBeChecked()
+  })
+
+  it('uses the first active route for a compact name and preserves edits', async () => {
+    renderDialog(
+      [],
+      '云棉 API',
+      [],
+      null,
+      undefined,
+      '',
+      JSON.stringify([
+        { group: 'disabled', priority: 3, enabled: false, cooldown_seconds: 0 },
+        { group: 'backup', priority: 1, cooldown_seconds: 0 },
+        {
+          group: 'codex-very-long-group-pro',
+          priority: 2,
+          cooldown_seconds: 0,
+        },
+      ])
+    )
+    const user = userEvent.setup()
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    const input = screen.getByRole<HTMLInputElement>('textbox', {
+      name: 'Name',
+    })
+    expect(input.value).toMatch(/^云棉 API · codex-.*…pro$/)
+    expect(input.value.length).toBeLessThanOrEqual(24)
+    await user.clear(input)
+    await user.type(input, 'Development')
+    await user.click(screen.getByRole('button', { name: 'Open CC Switch' }))
+    expect(
+      new URL(String(open.mock.calls[0][0])).searchParams.get('name')
+    ).toBe('Development')
+  })
+
+  it('assigns Codex tool and speed preferences to individual models after opting in', async () => {
     renderDialog()
     const user = userEvent.setup()
     const open = vi.spyOn(window, 'open').mockReturnValue(null)
     await user.click(screen.getByRole('radio', { name: 'Codex' }))
     await user.click(screen.getByRole('combobox', { name: 'Primary Model' }))
     await user.click(screen.getByRole('option', { name: 'gpt-5.4' }))
+    await user.click(
+      screen.getByRole('switch', { name: 'Sync available models with Codex' })
+    )
     await user.click(screen.getByRole('button', { name: 'Model options' }))
     const tools = screen.getByRole('combobox', { name: 'Tool mode' })
     expect(tools).toHaveTextContent('Default')

@@ -101,6 +101,40 @@ func GetEffectiveGroupRatio(group string, now time.Time) (ratio float64, enabled
 	return ratio, true, false
 }
 
+// NextGroupRatioBoundary returns the first possible change before the
+// next reconciliation. Walk local minute boundaries so inclusive end times,
+// overnight periods, dates, weekdays and clock changes follow periodMatches.
+func NextGroupRatioBoundary(now, until time.Time) time.Time {
+	// Updates replace the entire immutable map. Do not block writers while
+	// evaluating the periods.
+	groupRatioScheduleMu.RLock()
+	schedules := groupRatioSchedules
+	groupRatioScheduleMu.RUnlock()
+	next := until
+	first := now.Truncate(time.Minute).Add(time.Minute)
+	for _, schedule := range schedules {
+		if !schedule.Enabled {
+			continue
+		}
+		for _, period := range schedule.Periods {
+			if !period.IsEnabled() {
+				continue
+			}
+			matches := periodMatches(period, now)
+			for at := first; at.Before(next); at = at.Add(time.Minute) {
+				if periodMatches(period, at) != matches {
+					next = at
+					break
+				}
+			}
+			if next.Equal(first) {
+				return next
+			}
+		}
+	}
+	return next
+}
+
 func parseGroupRatioSchedules(jsonString string) (map[string]GroupRatioSchedule, error) {
 	jsonString = strings.TrimSpace(jsonString)
 	if jsonString == "" {

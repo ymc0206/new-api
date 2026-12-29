@@ -64,7 +64,7 @@ func TestRecentRelayRequestSamplesExcludeProbesAcrossDatabases(t *testing.T) {
 			require.NoError(t, VisitSiteRequestSamples(now-1800, now, collect))
 			assert.Empty(t, rows)
 			logs := []Log{
-				{CreatedAt: now - 60, Type: LogTypeConsume, RequestId: "real", Group: "primary", UseTime: 2, IsStream: true, Other: `{"frt":1137}`},
+				{CreatedAt: now - 60, Type: LogTypeConsume, RequestId: "real", Group: "primary", ModelName: "visible", UseTime: 2, IsStream: true, Other: `{"frt":1137}`},
 				{CreatedAt: now - 60, Type: LogTypeError, RequestId: "failed", Group: "primary", UseTime: 4, IsStream: true, Other: `{"frt":900}`},
 				{CreatedAt: now - 60, Type: LogTypeConsume, RequestId: "probe", TokenName: "Model test", Group: "primary"},
 				{CreatedAt: now - 60, Type: LogTypeConsume, RequestId: "named-token", TokenName: "Model test", TokenId: 1, Group: "backup", Other: `{"frt":100}`},
@@ -81,7 +81,7 @@ func TestRecentRelayRequestSamplesExcludeProbesAcrossDatabases(t *testing.T) {
 			assert.Equal(t, []RelayRequestSample{
 				{CreatedAt: now - 60, Type: LogTypeConsume, RequestId: "named-token", Group: "backup"},
 				{CreatedAt: now - 60, Type: LogTypeError, RequestId: "failed", Group: "primary", UseTime: 4},
-				{CreatedAt: now - 60, Type: LogTypeConsume, RequestId: "real", Group: "primary", UseTime: 2, TTFTMs: 1137},
+				{CreatedAt: now - 60, Type: LogTypeConsume, RequestId: "real", Group: "primary", ModelName: "visible", UseTime: 2, TTFTMs: 1137},
 				{CreatedAt: now - 61, Type: LogTypeConsume, RequestId: "missing"},
 				{CreatedAt: now - 62, Type: LogTypeConsume, RequestId: "invalid"},
 			}, rows)

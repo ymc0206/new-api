@@ -21,20 +21,22 @@ import { z } from 'zod'
 export const qqBotSettingsSchema = z.object({
   enabled: z.boolean(),
   disabled_commands: z.array(z.string()),
+  disabled_notifications: z.array(z.string()),
   app_id: z.string().trim().max(128),
   app_secret: z.string().trim().max(1024),
   managed_groups: z.array(z.string()),
   groups: z.string().trim().max(8192),
   notify_groups: z.string().trim().max(2048),
+  ai_admission_enabled: z.boolean(),
   admission_groups: z.string().trim().max(2048),
   group_remarks: z.record(z.string(), z.string().trim().max(64)),
   chat_model: z.string().trim().max(256),
   chat_key: z.string().trim().max(1024),
   chat_source: z.enum(['disabled', 'builtin', 'external']),
   chat_protocol: z.enum(['chat_completions', 'responses', 'messages']),
+  chat_reasoning_effort: z.enum(['low', 'medium', 'high']),
   chat_base_url: z.string().trim().max(2048),
   chat_token_id: z.number().int().nonnegative(),
-  chat_group: z.string().trim().max(64),
 })
 
 export type QQBotFormValues = z.infer<typeof qqBotSettingsSchema>
@@ -46,8 +48,10 @@ export type QQBotSettings = Omit<
   | 'managed_groups'
   | 'group_remarks'
   | 'disabled_commands'
+  | 'disabled_notifications'
 > & {
   disabled_commands?: string[]
+  disabled_notifications?: string[]
   managed_groups?: string[]
   group_remarks?: Record<string, string>
   revision: string

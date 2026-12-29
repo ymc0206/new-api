@@ -87,6 +87,9 @@ canvas{display:block;width:100%;height:100%;object-fit:contain}
   let lastTimeUpdate = -1;
   let lastPreviewFrame = -1;
   let sceneStarts = [];
+  let sceneLines = [];
+  let checkTimes = [];
+  let checkFailures = [];
   let activeScene = 0;
   let activeRenderId = 0;
   let renderFrameIndex = 0;
@@ -258,10 +261,33 @@ canvas{display:block;width:100%;height:100%;object-fit:contain}
     startPreviewLoop();
   }
 
-  function reportPreviewError(activeCompileId, reason, time, errorType) {
+  function reportPreviewError(activeCompileId, reason, time, errorType, line, otherScenes) {
     stopPreviewLoop();
     stopWorker();
-    post('preview-error', { compileId: activeCompileId, reason, time, errorType });
+    post('preview-error', { compileId: activeCompileId, reason, time, errorType, line, otherScenes });
+  }
+
+  // Check cuts in a disposable worker. Never show test frames or let their
+  // changes to shared state, the canvas or the audio clock affect playback.
+  function advanceChecks(frame, failure) {
+    let next = frame.frameIndex + 1;
+    if (failure) {
+      const index = sceneStarts.findLastIndex(start => start <= frame.time);
+      checkFailures.push({ ...failure, index, time: frame.time });
+      const end = sceneStarts[index + 1] ?? duration;
+      while (next < checkTimes.length && checkTimes[next] < end) next++;
+    }
+    if (next < checkTimes.length) {
+      requestWorkerFrame(checkTimes[next], 'check', next);
+      return;
+    }
+    checkTimes = [];
+    const [first, ...others] = checkFailures;
+    if (first) {
+      reportPreviewError(compileId, 'frame-failed', first.time, first.errorType, first.line, others.map(item => item.index));
+      return;
+    }
+    createWorker(currentCode, compileId);
   }
 
   function schedulePreviewFrame() {
@@ -321,7 +347,8 @@ canvas{display:block;width:100%;height:100%;object-fit:contain}
     if (!worker) return;
     const id = ++nextRequestId;
     pendingFrame = { id, mode, frameIndex, renderId, time };
-    armFrameTimeout(id, previewStartedAt === null ? firstFrameTimeoutMs : frameTimeoutMs);
+    const initial = previewStartedAt === null && (mode !== 'check' || frameIndex === 0);
+    armFrameTimeout(id, initial ? firstFrameTimeoutMs : frameTimeoutMs);
     try {
       worker.postMessage({ id, time, width, height });
     } catch {
@@ -416,6 +443,12 @@ canvas{display:block;width:100%;height:100%;object-fit:contain}
       return;
     }
 
+    if (currentFrame.mode === 'check') {
+      message.bitmap.close();
+      advanceChecks(currentFrame);
+      return;
+    }
+
     // Coalesce scrubs so a slow worker only draws the most recent target.
     if (currentFrame.mode === 'preview' && queuedSeek !== null) {
       message.bitmap.close();
@@ -503,6 +536,7 @@ canvas{display:block;width:100%;height:100%;object-fit:contain}
       const failedFrame = pendingFrame;
       clearPendingFrame();
       if (failedFrame.mode === 'render') reportRenderError(failedFrame.renderId, 'frame-failed');
+      else if (failedFrame.mode === 'check') advanceChecks(failedFrame, {});
       else reportPreviewError(compileId, 'frame-failed', failedFrame.time);
     }
   }
@@ -516,22 +550,29 @@ canvas{display:block;width:100%;height:100%;object-fit:contain}
     lastTimeUpdate = -1;
     lastPreviewFrame = -1;
     const bootstrap = [];
+    // Generated modules can use either a lexical binding or globalThis/self.
+    // Install aliases only inside this project's isolated worker.
     if (libraries.three) {
-      bootstrap.push('const THREE = (() => { const exports = {};', libraries.three, 'return exports; })();');
+      bootstrap.push('const THREE = (() => { const exports = {};', libraries.three, 'return exports; })();', 'globalThis.THREE = THREE;');
     }
     if (libraries.gsap) {
       bootstrap.push('const gsap = (() => { const exports = {}, module = {exports};', libraries.gsap,
-        'exports.gsap.ticker.remove(exports.gsap.updateRoot); exports.gsap.ticker.sleep(); return exports.gsap; })();');
+        'exports.gsap.ticker.remove(exports.gsap.updateRoot); exports.gsap.ticker.sleep(); return exports.gsap; })();', 'globalThis.gsap = gsap;');
     }
-    const workerSource = [
+    const preamble = [
       "'use strict';",
       ...bootstrap,
       'const program = (() => {',
+    ];
+    let lineOffset;
+    const checking = !exporting && checkTimes.length > 0;
+    const workerSource = [
+      ...preamble,
       ...(Array.isArray(code) ? code : [code]),
       'return {renderFrame, compose: typeof composeAudio === "function" ? composeAudio : null};',
       '})();',
       'const synthesize = ' + ${JSON.stringify(synthesizeSoundtrack.toString())} + ';',
-      'let needsAudio = ' + (wantsSound && !soundtrack) + ';',
+      'let needsAudio = ' + (!checking && wantsSound && !soundtrack) + ';',
       'const duration = ' + duration + ';',
       'const kind = ' + JSON.stringify(renderer) + ';',
       'const width = ' + width + ';',
@@ -569,7 +610,15 @@ canvas{display:block;width:100%;height:100%;object-fit:contain}
       '    self.postMessage({ type: "frame", id: data.id, bitmap }, [bitmap]);',
       '  } catch (error) {',
       '    const errorType = error instanceof ReferenceError ? "ReferenceError" : error instanceof TypeError ? "TypeError" : error instanceof RangeError ? "RangeError" : undefined;',
-      '    self.postMessage({ type: "error", id: data.id, errorType });',
+      // Never send exception text or arbitrary stack strings out of the worker.
+      '    const lines = [];',
+      '    try {',
+      '      for (const row of error.stack.slice(0,4096).split(String.fromCharCode(10))) {',
+      '        const hit = row.match(/blob:[^\\\\s)]+?:(\\\\d+):[0-9]+[)]?$/);',
+      '        if (hit) lines.push(Number(hit[1]));',
+      '      }',
+      '    } catch {}',
+      '    self.postMessage({ type: "error", id: data.id, errorType, lines });',
       '  }',
       '};',
     ].flatMap(line => [line, String.fromCharCode(10)]);
@@ -617,7 +666,17 @@ canvas{display:block;width:100%;height:100%;object-fit:contain}
         else if (message.graphics === true) reportPreviewError(requestedCompileId, 'graphics-unavailable');
         else {
           const category = ['ReferenceError', 'TypeError', 'RangeError'].includes(message.errorType) ? message.errorType : undefined;
-          reportPreviewError(requestedCompileId, 'frame-failed', failedFrame.time, category);
+          const index = sceneStarts.findLastIndex(start => start <= failedFrame.time);
+          const range = sceneLines[index];
+          let line;
+          if (range && Array.isArray(message.lines)) {
+            lineOffset ??= preamble.join('\\n').split(/\\r\\n|[\\r\\n\\u2028\\u2029]/).length;
+            const hit = message.lines.slice(0, 12).find(n =>
+              Number.isSafeInteger(n) && n - lineOffset >= range.first && n - lineOffset <= range.last);
+            if (hit) line = hit - lineOffset - range.first + 1;
+          }
+          if (failedFrame.mode === 'check') advanceChecks(failedFrame, { errorType:category, line });
+          else reportPreviewError(requestedCompileId, 'frame-failed', failedFrame.time, category, line);
         }
       }
     };
@@ -634,8 +693,8 @@ canvas{display:block;width:100%;height:100%;object-fit:contain}
 
     compileId = requestedCompileId;
     if (exporting) return;
-    post('compile-started', { compileId });
-    requestWorkerFrame(0, 'preview', 0);
+    if (checking) requestWorkerFrame(checkTimes[0], 'check', 0);
+    else requestWorkerFrame(0, 'preview', 0);
   }
 
   function stopActiveRecorder() {
@@ -789,6 +848,10 @@ canvas{display:block;width:100%;height:100%;object-fit:contain}
       applyVideoSpec(previewSpec);
       compileId = message.compileId;
       const samplePort = event.ports[0];
+      sceneLines = message.sceneLines || [];
+      checkFailures = [];
+      checkTimes = samplePort ? [] : (message.checkTimes || []);
+      if (!samplePort) post('compile-started', { compileId });
       createWorker(message.code, message.compileId, !!samplePort);
       if (samplePort) startRecording(1, false, samplePort, 0);
       return;

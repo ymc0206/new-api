@@ -76,6 +76,8 @@ describe('CC Switch provider import', () => {
       const config = Buffer.from(params.get('config') ?? '', 'base64').toString(
         'utf8'
       )
+      expect(config).not.toContain('model_catalog_url')
+      expect(config).not.toContain('api_key_model_discovery')
       expect(config).toContain('model_provider = "yunmian"')
       expect(config).toContain('[model_providers.yunmian]')
       expect(config).toContain('requires_openai_auth = false')
@@ -118,6 +120,11 @@ describe('CC Switch provider import', () => {
       'https://cdn.example.com/logo.svg?v=2',
     ],
     ['/logo.png', 'https://example.com/logo.png'],
+    ['https://yunmian.tech/icon', 'https://yunmian.tech/loading-logo.jpg'],
+    ['https://example.com/icon', 'https://example.com/icon'],
+    ['https://example.com:3002/logo.png', null],
+    ['https://127.0.0.1/logo.png', null],
+    ['https://localhost/logo.png', null],
     ['http://example.com/logo.png', null],
     ['data:image/png;base64,AA==', null],
     ['https://user:password@example.com/logo.png', null],
@@ -137,7 +144,8 @@ describe('CC Switch provider import', () => {
           iconUrl,
         })
       )
-      assert.equal(url.searchParams.get('iconUrl'), expected)
+      expect(url.searchParams.get('iconUrl')).toBe(expected)
+      expect(url.searchParams.get('icon')).toBe('newapi')
       assert.equal(url.searchParams.get('name'), 'Example Codex')
     }
   )
@@ -334,6 +342,7 @@ describe('CC Switch provider import', () => {
         'https://one.example,https://two.example',
       ],
       models: { model: 'gpt-6.2-sol' },
+      useCodexCatalog: true,
       codexOptions: new Map([
         ['vendor/custom & 1', { fast: true, toolMode: 'code' as const }],
         ['gpt-6.2-sol', { lite: true, toolMode: 'direct' as const }],
@@ -619,6 +628,46 @@ describe('CC Switch provider import', () => {
     })
   })
 
+  test.each([0, 1])(
+    'shows unlimited quota beside the account when usage %i would display as zero',
+    (used) => {
+      const plans = getUsageConfig().extractor({
+        code: true,
+        data: {
+          account: { total_available: 10_000_000 },
+          labels: { key_quota: 'Key 额度' },
+          name: '测试',
+          total_used: used,
+          unlimited_quota: true,
+        },
+      })
+      expect(plans).toEqual([
+        {
+          isValid: true,
+          planName: 'Account Balance',
+          remaining: 20,
+          unit: 'USD',
+          extra: 'Key 额度 ∞ · 测试',
+        },
+      ])
+    }
+  )
+
+  test('keeps exhausted finite keys at zero', () => {
+    const plans = getUsageConfig().extractor({
+      code: true,
+      data: {
+        total_available: 0,
+        total_used: 0,
+        total_granted: 0,
+        unlimited_quota: false,
+      },
+    })
+    expect(plans).toMatchObject([
+      { planName: 'Key Quota', remaining: 0, total: 0 },
+    ])
+  })
+
   test('uses the CC Switch infinity convention for unlimited keys', () => {
     const result = getUsageConfig().extractor({
       code: true,
@@ -635,6 +684,7 @@ describe('CC Switch provider import', () => {
     const plans = structuredClone(result) as Array<Record<string, unknown>>
     assert.equal(plans.length, 2)
     assert.equal(plans[0].remaining, 20)
+    expect(plans[1].planName).toBe('Key Quota ∞')
     assert.equal(plans[1].total, -1)
     assert.equal(plans[1].used, 1)
     assert.equal('remaining' in plans[1], false)
@@ -685,7 +735,7 @@ describe('CC Switch provider import', () => {
 
     const plans = structuredClone(result) as Array<Record<string, unknown>>
     assert.equal(plans.length, 1)
-    assert.equal(plans[0].planName, 'Key Quota')
+    assert.equal(plans[0].planName, 'Key Quota ∞')
     assert.equal(plans[0].used, 164)
   })
 })

@@ -16,7 +16,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { MessageCircle, Users } from 'lucide-react'
+import {
+  Activity,
+  Boxes,
+  MessageCircle,
+  Users,
+  type LucideIcon,
+} from 'lucide-react'
 import { useController, useFormContext } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
@@ -26,20 +32,15 @@ import {
 } from '../components/settings-form-layout'
 import type { QQBotFormValues } from './lib/qq-bot-settings'
 
-type QQCommand = {
+type QQBotSwitch = {
   id: string
   label: string
-  example: string
+  example?: string
   description?: string
 }
 
 export function QQBotCommandFields() {
   const { t } = useTranslation()
-  const form = useFormContext<QQBotFormValues>()
-  const { field } = useController({
-    control: form.control,
-    name: 'disabled_commands',
-  })
   const common = [
     { id: 'balance', label: t('Account balance'), example: '余额' },
     { id: 'checkin', label: t('Daily Check-in'), example: '签到' },
@@ -57,19 +58,35 @@ export function QQBotCommandFields() {
       scope: 'group',
       title: t('Group commands'),
       icon: Users,
-      commands: [
+      items: [
         menu,
         ...common,
         { id: 'status', label: t('Site status'), example: '状态 default' },
         { id: 'models', label: t('Model List'), example: '模型 gpt' },
         { id: 'price', label: t('Model Pricing'), example: '价格 gpt-4o' },
+        {
+          id: 'route',
+          label: t('Public group details'),
+          example: '线路 default',
+          description: t(
+            'Answers questions using public group descriptions, multipliers and model counts.'
+          ),
+        },
+        {
+          id: 'diagnose',
+          label: t('Request diagnostics'),
+          example: '查错 请求ID',
+          description: t(
+            'Only checks the linked member’s own errors. The group sees a cause and advice, never the log.'
+          ),
+        },
       ],
     },
     {
       scope: 'private',
       title: t('Private commands'),
       icon: MessageCircle,
-      commands: [
+      items: [
         menu,
         ...common,
         {
@@ -91,14 +108,77 @@ export function QQBotCommandFields() {
   ]
 
   return (
+    <QQBotSwitchGroups
+      name='disabled_commands'
+      description={t(
+        'Disabled commands are hidden from the bot menu and ignored, including aliases and slash commands.'
+      )}
+      sections={sections}
+    />
+  )
+}
+
+export function QQBotNotificationFields() {
+  const { t } = useTranslation()
+  return (
+    <QQBotSwitchGroups
+      name='disabled_notifications'
+      description={t(
+        'These switches apply to all notification groups selected in General Settings. Channel alerts include internal channel names.'
+      )}
+      sections={[
+        {
+          scope: 'pricing',
+          title: t('Pricing and channels'),
+          icon: Activity,
+          items: [
+            {
+              id: 'group.ratio',
+              label: t('Group ratio changes'),
+              description: t(
+                'Shows the previous and new multipliers for public groups.'
+              ),
+            },
+            { id: 'group.price', label: t('Group request price changes') },
+            { id: 'channel.fault', label: t('Channel failures') },
+            { id: 'channel.recovery', label: t('Channel recoveries') },
+          ],
+        },
+        {
+          scope: 'models',
+          title: t('Model availability'),
+          icon: Boxes,
+          items: [
+            { id: 'model.listed', label: t('Models listed') },
+            { id: 'model.delisted', label: t('Models delisted') },
+            { id: 'group.joined', label: t('Models added to groups') },
+            { id: 'group.left', label: t('Models removed from groups') },
+          ],
+        },
+      ]}
+    />
+  )
+}
+
+function QQBotSwitchGroups(props: {
+  name: 'disabled_commands' | 'disabled_notifications'
+  description: string
+  sections: {
+    scope: string
+    title: string
+    icon: LucideIcon
+    items: QQBotSwitch[]
+  }[]
+}) {
+  const form = useFormContext<QQBotFormValues>()
+  const { field } = useController({ control: form.control, name: props.name })
+  return (
     <div className='space-y-4'>
       <p className='text-muted-foreground text-sm leading-relaxed'>
-        {t(
-          'Disabled commands are hidden from the bot menu and ignored, including aliases and slash commands.'
-        )}
+        {props.description}
       </p>
       <div className='grid grid-cols-1 items-start gap-5 @min-[48rem]:grid-cols-2'>
-        {sections.map((section) => (
+        {props.sections.map((section) => (
           <section
             key={section.scope}
             aria-label={section.title}
@@ -112,21 +192,23 @@ export function QQBotCommandFields() {
               {section.title}
             </h3>
             <SettingsControlGroup className='bg-card space-y-0 divide-y px-4 py-0'>
-              {section.commands.map((command: QQCommand) => {
+              {section.items.map((command: QQBotSwitch) => {
                 const key =
-                  command.id === 'bind'
-                    ? 'bind'
-                    : `${section.scope}.${command.id}`
+                  props.name === 'disabled_commands' && command.id !== 'bind'
+                    ? `${section.scope}.${command.id}`
+                    : command.id
                 return (
                   <SettingsSwitchField
                     key={key}
-                    controlId={`qq-command-${key}`}
+                    controlId={`qq-${props.name}-${key}`}
                     label={
                       <span className='flex flex-wrap items-center gap-2 leading-5'>
                         {command.label}
-                        <code className='bg-muted text-muted-foreground rounded px-1.5 text-xs leading-5 font-normal'>
-                          {command.example}
-                        </code>
+                        {command.example && (
+                          <code className='bg-muted text-muted-foreground rounded px-1.5 text-xs leading-5 font-normal'>
+                            {command.example}
+                          </code>
+                        )}
                       </span>
                     }
                     description={command.description}

@@ -160,11 +160,12 @@ export function VideoStudio({
     failure.request.group === effectiveGroup &&
     failure.request.model === effectiveModel &&
     failure.request.protocol === effectiveProtocol &&
-    failure.request.reasoning_effort === effort
+    (failure.request.reasoning_effort === effort || failure.outputLimit)
       ? failure
       : null
   const retryWithDefaults =
-    retry &&
+    !!retry &&
+    retry.request.reasoning_effort === effort &&
     (retry.message === ADAPTIVE_THINKING_REQUIRED ||
       retry.checkpoint.useModelDefaults)
   const generationError = failure
@@ -187,6 +188,13 @@ export function VideoStudio({
         {t('characters')} · {t('Code')} {formatNumber(received.content, locale)}{' '}
         {t('characters')}
       </span>
+      {retry?.retriesExhausted && (
+        <span>
+          {t(
+            'Both automatic retries have been used. Completed files are kept in this tab. Retrying will incur additional charges.'
+          )}
+        </span>
+      )}
       {failure.requestId && (
         <span className='inline-flex min-w-0 flex-wrap items-center gap-1'>
           {t('Request ID')}{' '}
@@ -215,8 +223,8 @@ export function VideoStudio({
     setErrorMessage('')
     let checkpoint = retry?.checkpoint
     if (repairScene || reviewIndex !== undefined) checkpoint = undefined
-    else if (checkpoint && retryWithDefaults) {
-      checkpoint = { ...checkpoint, useModelDefaults: true }
+    else if (checkpoint) {
+      checkpoint = { ...checkpoint, useModelDefaults: retryWithDefaults }
     }
     void generate(
       {
@@ -507,7 +515,7 @@ export function VideoStudio({
                         }
                       />
                       {t(
-                        'Auto-recover interruptions (up to 2 extra billed requests)'
+                        'Auto-recover failed files, using lower reasoning when needed (up to 2 extra billed requests)'
                       )}
                     </label>
                     {t(
@@ -584,7 +592,9 @@ export function VideoStudio({
                     </div>
                     <GenerationProgress
                       draft={draft}
+                      pendingCode={state.pendingCode}
                       received={received}
+                      waiting={state.waiting}
                       recovery={state.recovery}
                       prompt={instruction.trim()}
                     />

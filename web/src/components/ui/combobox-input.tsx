@@ -54,6 +54,117 @@ interface ComboboxInputProps {
   'aria-invalid'?: React.AriaAttributes['aria-invalid']
 }
 
+const DROPDOWN_GAP = 4
+const VIEWPORT_PADDING = 8
+const MAX_LIST_HEIGHT = 200
+const MIN_LIST_HEIGHT = 48
+
+type DropdownLayout = {
+  container: HTMLElement
+  side: 'top' | 'bottom'
+  top?: number
+  bottom?: number
+  left: number
+  width: number
+  maxHeight: number
+}
+
+function computeDropdownLayout(
+  input: HTMLInputElement,
+  container: HTMLElement
+): DropdownLayout | null {
+  const rect = input.getBoundingClientRect()
+  const visualViewport = window.visualViewport
+  const viewportTop = visualViewport?.offsetTop ?? 0
+  const viewportLeft = visualViewport?.offsetLeft ?? 0
+  const viewportWidth = visualViewport?.width ?? window.innerWidth
+  const viewportHeight = visualViewport?.height ?? window.innerHeight
+  const viewportBottom = viewportTop + viewportHeight
+
+  // Keep a fallback when layout metrics are zeroed in synthetic test DOMs
+  // (jsdom returns 0x0 rects by default) so existing tests stay interactive.
+  const hasMeasuredViewport =
+    viewportHeight > 0 &&
+    (rect.width > 0 || rect.height > 0 || rect.top !== 0 || rect.bottom !== 0)
+
+  // The portal uses absolute positioning inside dialogs and fixed positioning
+  // on the page. Convert viewport coordinates to the dialog's padding box.
+  const dialog = container === document.body ? null : container
+  const bounds = dialog?.getBoundingClientRect()
+  const originLeft =
+    dialog && bounds ? bounds.left + dialog.clientLeft - dialog.scrollLeft : 0
+  const originTop =
+    dialog && bounds ? bounds.top + dialog.clientTop - dialog.scrollTop : 0
+  const originBottom =
+    dialog && bounds
+      ? originTop + (dialog.clientHeight || bounds.height)
+      : document.documentElement.clientHeight || window.innerHeight
+
+  if (!hasMeasuredViewport) {
+    return {
+      container,
+      side: 'bottom',
+      top: rect.bottom + DROPDOWN_GAP - originTop,
+      left: rect.left - originLeft,
+      width: rect.width,
+      maxHeight: MAX_LIST_HEIGHT,
+    }
+  }
+
+  // If the input itself has scrolled completely outside the visual viewport,
+  // omit the dropdown instead of floating it over unrelated content.
+  if (rect.bottom <= viewportTop || rect.top >= viewportBottom) {
+    return null
+  }
+
+  const spaceBelow =
+    viewportBottom - rect.bottom - DROPDOWN_GAP - VIEWPORT_PADDING
+  const spaceAbove = rect.top - viewportTop - DROPDOWN_GAP - VIEWPORT_PADDING
+
+  const useTop = spaceBelow < MAX_LIST_HEIGHT && spaceAbove > spaceBelow
+  const availableSpace = Math.floor(useTop ? spaceAbove : spaceBelow)
+
+  // If neither side has enough room for even a single option row, omit the
+  // popup rather than rendering it on top of the focused input.
+  if (availableSpace < MIN_LIST_HEIGHT) {
+    return null
+  }
+
+  const maxHeight = Math.min(MAX_LIST_HEIGHT, availableSpace)
+  const clampedWidth =
+    viewportWidth > VIEWPORT_PADDING * 2
+      ? Math.min(rect.width, viewportWidth - VIEWPORT_PADDING * 2)
+      : rect.width
+  const maxLeft = Math.max(
+    viewportLeft + VIEWPORT_PADDING,
+    viewportLeft + viewportWidth - VIEWPORT_PADDING - clampedWidth
+  )
+  const clampedLeft = Math.min(
+    Math.max(rect.left, viewportLeft + VIEWPORT_PADDING),
+    maxLeft
+  )
+
+  if (useTop) {
+    return {
+      container,
+      side: 'top',
+      bottom: originBottom - (rect.top - DROPDOWN_GAP),
+      left: clampedLeft - originLeft,
+      width: clampedWidth,
+      maxHeight,
+    }
+  }
+
+  return {
+    container,
+    side: 'bottom',
+    top: rect.bottom + DROPDOWN_GAP - originTop,
+    left: clampedLeft - originLeft,
+    width: clampedWidth,
+    maxHeight,
+  }
+}
+
 export function ComboboxInput({
   options,
   value = '',
@@ -86,12 +197,7 @@ export function ComboboxInput({
   // The dropdown is portaled so scrolling ancestors cannot clip it. It goes
   // into the enclosing dialog when there is one, which keeps a modal parent
   // from treating option clicks as outside presses.
-  const [dropdown, setDropdown] = React.useState<{
-    container: HTMLElement
-    top: number
-    left: number
-    width: number
-  } | null>(null)
+  const [dropdown, setDropdown] = React.useState<DropdownLayout | null>(null)
   const pointerFocusRef = React.useRef(false)
   const selectedOption = React.useMemo(
     () => options.find((option) => option.value === value),
@@ -115,11 +221,11 @@ export function ComboboxInput({
     setHighlightedIndex(-1)
   }, [filteredOptions])
 
-  // Handle click outside to close
+  // Handle pointer/touch outside to close
   React.useEffect(() => {
     if (!open) return
 
-    const handleClickOutside = (e: MouseEvent) => {
+    const handleClickOutside = (e: MouseEvent | TouchEvent) => {
       const target = e.target as Node
       if (
         containerRef.current &&
@@ -132,11 +238,16 @@ export function ComboboxInput({
     }
 
     document.addEventListener('mousedown', handleClickOutside)
-    return () => document.removeEventListener('mousedown', handleClickOutside)
+    document.addEventListener('touchstart', handleClickOutside)
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside)
+      document.removeEventListener('touchstart', handleClickOutside)
+    }
   }, [open])
 
-  // Position the portaled dropdown under the input and follow scroll/resize.
-  React.useEffect(() => {
+  // Position the portaled dropdown clear of the input and track scroll, resize,
+  // and mobile visualViewport changes (e.g. iOS soft keyboard).
+  React.useLayoutEffect(() => {
     if (!open) {
       setDropdown(null)
       return
@@ -145,30 +256,21 @@ export function ComboboxInput({
     if (!input) return
     const dialog = input.closest<HTMLElement>('[role="dialog"]')
     const measure = () => {
-      const rect = input.getBoundingClientRect()
-      // A translated dialog establishes its own containing block.
-      let top = rect.bottom + 4
-      let left = rect.left
-      if (dialog) {
-        const bounds = dialog.getBoundingClientRect()
-        top += dialog.scrollTop - bounds.top - dialog.clientTop
-        left += dialog.scrollLeft - bounds.left - dialog.clientLeft
-      }
-      setDropdown({
-        container: dialog ?? document.body,
-        top,
-        left,
-        width: rect.width,
-      })
+      setDropdown(computeDropdownLayout(input, dialog ?? document.body))
     }
     measure()
     dialog?.addEventListener('transitionend', measure)
     window.addEventListener('scroll', measure, true)
     window.addEventListener('resize', measure)
+    const visualViewport = window.visualViewport
+    visualViewport?.addEventListener('resize', measure)
+    visualViewport?.addEventListener('scroll', measure)
     return () => {
       dialog?.removeEventListener('transitionend', measure)
       window.removeEventListener('scroll', measure, true)
       window.removeEventListener('resize', measure)
+      visualViewport?.removeEventListener('resize', measure)
+      visualViewport?.removeEventListener('scroll', measure)
     }
   }, [open])
 
@@ -236,7 +338,11 @@ export function ComboboxInput({
   const showDropdown =
     open &&
     !disabled &&
-    (filteredOptions.length > 0 || (allowCustomValue && searchValue.trim()))
+    (filteredOptions.length > 0 ||
+      Boolean(allowCustomValue && searchValue.trim()))
+
+  const isDropdownVisible = showDropdown && dropdown !== null
+  const isListboxVisible = isDropdownVisible && filteredOptions.length > 0
 
   return (
     <div
@@ -255,12 +361,10 @@ export function ComboboxInput({
         aria-labelledby={ariaLabelledBy}
         aria-describedby={ariaDescribedBy}
         aria-invalid={ariaInvalid}
-        aria-expanded={!!showDropdown}
-        aria-controls={
-          showDropdown && filteredOptions.length > 0 ? listId : undefined
-        }
+        aria-expanded={isDropdownVisible}
+        aria-controls={isListboxVisible ? listId : undefined}
         aria-activedescendant={
-          showDropdown && highlightedIndex >= 0
+          isListboxVisible && highlightedIndex >= 0
             ? `${listId}-${highlightedIndex}`
             : undefined
         }
@@ -315,15 +419,17 @@ export function ComboboxInput({
         )}
       />
 
-      {showDropdown &&
+      {isDropdownVisible &&
         dropdown &&
         createPortal(
           <div
             ref={dropdownRef}
+            data-side={dropdown.side}
             style={{
               position:
                 dropdown.container === document.body ? 'fixed' : 'absolute',
               top: dropdown.top,
+              bottom: dropdown.bottom,
               left: dropdown.left,
               width: dropdown.width,
             }}
@@ -337,7 +443,8 @@ export function ComboboxInput({
                 ref={listRef}
                 id={listId}
                 role='listbox'
-                className='max-h-[200px] overflow-y-auto p-1'
+                style={{ maxHeight: dropdown.maxHeight }}
+                className='overflow-y-auto p-1'
               >
                 {filteredOptions.map((option, index) => (
                   <li
@@ -370,7 +477,10 @@ export function ComboboxInput({
                 ))}
               </ul>
             ) : (
-              <div className='px-2 py-6 text-center text-sm'>
+              <div
+                style={{ maxHeight: dropdown.maxHeight }}
+                className='overflow-y-auto px-2 py-4 text-center text-sm'
+              >
                 {t(emptyText)}
                 {allowCustomValue && searchValue.trim() && (
                   <div className='text-muted-foreground mt-1 text-xs'>

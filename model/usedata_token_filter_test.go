@@ -3,6 +3,8 @@ package model
 import (
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -33,11 +35,14 @@ func TestQuotaDataCacheUsagePreservesTokenAndUserFilters(t *testing.T) {
 		{Id: 21, UserId: 2, Key: "sk-cache-other", Name: "primary-west"},
 	}).Error)
 	CacheQuotaDataLock.Lock()
+	previousEnabled := common.DataExportEnabled
+	common.DataExportEnabled = true
 	previousCache := CacheQuotaData
 	CacheQuotaData = make(map[string]*QuotaData)
 	CacheQuotaDataLock.Unlock()
 	t.Cleanup(func() {
 		CacheQuotaDataLock.Lock()
+		common.DataExportEnabled = previousEnabled
 		CacheQuotaData = previousCache
 		CacheQuotaDataLock.Unlock()
 	})
@@ -48,10 +53,10 @@ func TestQuotaDataCacheUsagePreservesTokenAndUserFilters(t *testing.T) {
 	}
 	LogQuotaData(params)
 	LogQuotaData(params)
-	SaveQuotaDataCache()
+	saveQuotaDataCache(t.Context())
 	// A later flush must increment the existing row, not replace its counters.
 	LogQuotaData(params)
-	SaveQuotaDataCache()
+	saveQuotaDataCache(t.Context())
 	require.NoError(t, DB.Create(&[]QuotaData{
 		{UserID: 1, Username: "alice", TokenID: 12, ModelName: "gpt-a", CreatedAt: 3600, TokenUsed: 1000, CacheReadTokens: 200, CacheCreationTokens: 50},
 		{UserID: 2, Username: "bob", TokenID: 21, ModelName: "gpt-a", CreatedAt: 3600, TokenUsed: 2000, CacheReadTokens: 400, CacheCreationTokens: 100},

@@ -805,10 +805,12 @@ export function Lottery() {
                           aria-valuetext={pityProgressLabel}
                           max={pityDrawLimit}
                           value={pityDrawLimit - pityDrawsRemaining}
-                          className='[&_[data-slot=progress-indicator]]:bg-linear-to-r [&_[data-slot=progress-indicator]]:from-sky-400 [&_[data-slot=progress-indicator]]:to-blue-600 motion-reduce:[&_[data-slot=progress-indicator]]:transition-none [&_[data-slot=progress-track]]:h-2.5 [&_[data-slot=progress-track]]:bg-blue-200/70 dark:[&_[data-slot=progress-track]]:bg-blue-300/20'
+                          className='[&_[data-slot=progress-indicator]]:bg-linear-to-r [&_[data-slot=progress-indicator]]:from-sky-400 [&_[data-slot=progress-indicator]]:to-blue-600 motion-reduce:[&_[data-slot=progress-indicator]]:transition-none [&_[data-slot=progress-track]]:h-2.5 [&_[data-slot=progress-track]]:rounded-lg [&_[data-slot=progress-track]]:bg-blue-200/70 dark:[&_[data-slot=progress-track]]:bg-blue-300/20'
                           style={
-                            pityDrawLimit <= 20
+                            pityDrawLimit > 1 && pityDrawLimit <= 20
                               ? {
+                                  // Place the last separator beyond the rounded track.
+                                  maskSize: 'calc(100% + 3px) 100%',
                                   maskImage: `repeating-linear-gradient(to right, black 0 calc(${100 / pityDrawLimit}% - 3px), transparent calc(${100 / pityDrawLimit}% - 3px) ${100 / pityDrawLimit}%)`,
                                 }
                               : undefined

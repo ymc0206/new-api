@@ -309,6 +309,59 @@ func TestWriteRelayErrorResponseMasksFinalOriginalTransportErrorForUser(t *testi
 	assert.Contains(t, recorder.Body.String(), "Network connection failed or server not responding (request id: local-id)")
 }
 
+func TestWriteRelayErrorResponseSeparatesResponsesDetailFromPolicy(t *testing.T) {
+	current := operation_setting.GetErrorResponseSetting()
+	original := *current
+	t.Cleanup(func() {
+		*current = original
+		operation_setting.RefreshErrorResponseSnapshot()
+	})
+	*current = operation_setting.ErrorResponseSetting{
+		Enabled: true,
+		Rules: []operation_setting.CustomErrorResponseRule{{
+			Enabled: true, MessageContains: "provider overloaded",
+			ResponseStatusCode: http.StatusTooManyRequests, ResponseMessage: "try later",
+		}},
+	}
+	operation_setting.RefreshErrorResponseSnapshot()
+
+	for _, tc := range []struct {
+		message string
+		want    string
+		status  int
+	}{
+		{"provider overloaded", "try later", http.StatusTooManyRequests},
+		{"busy at https://private.example/v1 (request id: upstream-id)", "busy at", http.StatusInternalServerError},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, "https://private.example")
+			apiErr := types.NewOpenAIError(errors.New("responses stream error: error"), types.ErrorCodeBadResponse,
+				http.StatusInternalServerError, types.ErrOptionWithClientDetail(types.OpenAIError{
+					Code: string(types.ErrorCodeViolationFeeGrokCSAM), Message: tc.message, Param: "private.example",
+				}))
+
+			prepareRelayErrorResponse(c, apiErr, "local-id")
+			status, logMessage := relayErrorLogDetails(c, apiErr)
+			writeRelayErrorResponse(c, nil, types.RelayFormatOpenAI, apiErr, "local-id")
+
+			assert.Equal(t, tc.status, recorder.Code)
+			assert.Equal(t, tc.status, status)
+			assert.Contains(t, recorder.Body.String(), "local-id")
+			for _, message := range []string{logMessage, recorder.Body.String()} {
+				assert.Contains(t, message, tc.want)
+				assert.NotContains(t, message, "private.example")
+				assert.NotContains(t, message, "upstream-id")
+			}
+			assert.Equal(t, http.StatusInternalServerError, apiErr.StatusCode)
+			assert.Equal(t, types.ErrorCodeBadResponse, service.NormalizeViolationFeeError(apiErr).GetErrorCode())
+			assert.False(t, types.IsSkipRetryError(apiErr))
+		})
+	}
+}
+
 func TestWriteRelayErrorResponseUsesSSEAfterHeadersCommitted(t *testing.T) {
 	current := operation_setting.GetErrorResponseSetting()
 	original := *current

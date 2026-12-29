@@ -71,7 +71,7 @@ export function IntelligenceMonitor(props: {
         : 30000,
     meta: { errorToast: false },
   })
-  const { cards, groupCounts } = useMemo(
+  const { cards, overviewCards, groupCounts } = useMemo(
     () =>
       buildIntelligenceCards(
         query.data?.history ?? [],
@@ -94,11 +94,11 @@ export function IntelligenceMonitor(props: {
     ? activeGroupKey
     : 'all'
   const filteredCards = useMemo(() => {
-    if (selectedGroupKey === 'all') return cards.slice(0, 20)
+    if (selectedGroupKey === 'all') return overviewCards
     return cards.filter(
       (card) => JSON.stringify(card.group) === selectedGroupKey
     )
-  }, [cards, selectedGroupKey])
+  }, [cards, overviewCards, selectedGroupKey])
   const handleGroupSelect = useCallback((group: string) => {
     focusGroup.current = true
     setActiveGroupKey(JSON.stringify(group))
@@ -148,7 +148,7 @@ export function IntelligenceMonitor(props: {
                   {
                     key: 'all',
                     label: t('All'),
-                    count: Math.min(cards.length, 20),
+                    count: overviewCards.length,
                   },
                   ...groupOptions,
                 ].map((group) => (

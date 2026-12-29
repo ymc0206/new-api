@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"net/http"
@@ -21,6 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/stripe/stripe-go/v81"
+	"github.com/stripe/stripe-go/v81/webhook"
 )
 
 type refundTestTransport func(*http.Request) (*http.Response, error)
@@ -108,11 +110,14 @@ func TestStripeRefundSyncOnlyAcceptsFullCompletedRefunds(t *testing.T) {
 	setting.StripeApiSecret = "sk_test_refund"
 	for _, tc := range []struct {
 		name, refunds, tradeNo string
+		checkout               *float64
 		completed              bool
 	}{
 		{name: "completed", refunds: `[{"id":"re_1","amount":200,"status":"succeeded"}]`, completed: true},
 		{name: "session-bound order", tradeNo: stripeTradeNo("cs_refund"), refunds: `[{"id":"re_1","amount":200,"status":"succeeded"}]`, completed: true},
 		{name: "unrelated session cannot claim order by reference", tradeNo: stripeTradeNo("cs_other"), refunds: `[{"id":"re_1","amount":200,"status":"succeeded"}]`},
+		{name: "snapshot in zero-decimal currency", checkout: new(200.0), tradeNo: stripeTradeNo("cs_refund"), refunds: `[{"id":"re_1","amount":200,"status":"succeeded"}]`, completed: true},
+		{name: "different checkout amount", checkout: new(300.0), tradeNo: stripeTradeNo("cs_refund"), refunds: `[{"id":"re_1","amount":200,"status":"succeeded"}]`},
 		{name: "partial", refunds: `[{"id":"re_1","amount":100,"status":"succeeded"}]`},
 		{name: "pending", refunds: `[{"id":"re_1","amount":200,"status":"pending"}]`},
 		{name: "absent", refunds: `[]`},
@@ -128,6 +133,9 @@ func TestStripeRefundSyncOnlyAcceptsFullCompletedRefunds(t *testing.T) {
 						reference = stripeTradeNo("cs_other")
 					}
 					body = fmt.Sprintf(`{"object":"list","data":[{"id":"cs_refund","client_reference_id":%q,"payment_status":"paid","amount_total":200,"payment_intent":"pi_refund"}],"has_more":false}`, reference)
+					if tc.checkout != nil {
+						body = strings.Replace(body, `"amount_total":`, `"currency":"jpy","amount_total":`, 1)
+					}
 				case "/v1/refunds":
 					assert.Equal(t, "pi_refund", request.URL.Query().Get("payment_intent"))
 					body = `{"object":"list","data":` + tc.refunds + `,"has_more":false}`
@@ -145,7 +153,7 @@ func TestStripeRefundSyncOnlyAcceptsFullCompletedRefunds(t *testing.T) {
 			if tradeNo == "" {
 				tradeNo = "refund-order"
 			}
-			err := refundStripeTopUp(ctx, 42, &model.TopUp{Id: 42, TradeNo: tradeNo, Money: 2, CreateTime: 1000})
+			err := refundStripeTopUp(ctx, 42, &model.TopUp{Id: 42, TradeNo: tradeNo, Money: 2, CheckoutMoney: tc.checkout, CreateTime: 1000})
 			if tc.completed {
 				require.NoError(t, err)
 			} else {
@@ -315,7 +323,8 @@ func TestEpayWebhookEnabledRequiresTopUpAndWebhookConfig(t *testing.T) {
 	require.False(t, isEpayWebhookEnabled())
 }
 
-func TestEpayCallbacksVerifyBeforeSettlement(t *testing.T) {
+func setupEpayCallbackTest(t *testing.T) {
+	t.Helper()
 	confirmPaymentComplianceForTest(t)
 	originalPayAddress := operation_setting.PayAddress
 	originalEpayID := operation_setting.EpayId
@@ -336,6 +345,10 @@ func TestEpayCallbacksVerifyBeforeSettlement(t *testing.T) {
 	operation_setting.EpayKey = "test-key"
 	operation_setting.PayMethods = []map[string]string{{"type": "alipay"}}
 	system_setting.ServerAddress = "https://dashboard.example.com"
+}
+
+func TestEpayCallbacksVerifyBeforeSettlement(t *testing.T) {
+	setupEpayCallbackTest(t)
 	// Rejected callbacks and valid non-success events must never reach settlement.
 	// A nil database makes an accidental attempt to settle fail the test.
 	model.DB = nil
@@ -657,4 +670,89 @@ func TestQueryEpayRefundRequiresMatchingCompletedOrder(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestStripePaidWebhookRetries(t *testing.T) {
+	confirmPaymentComplianceForTest(t)
+	oldDB, oldLog, oldRedis := model.DB, model.LOG_DB, common.RedisEnabled
+	oldType, oldLogType := common.MainDatabaseType(), common.LogDatabaseType()
+	oldKey, oldSecret, oldPrice := setting.StripeApiSecret, setting.StripeWebhookSecret, setting.StripePriceId
+	oldQuota := common.QuotaPerUnit
+	t.Cleanup(func() {
+		model.DB, model.LOG_DB, common.RedisEnabled = oldDB, oldLog, oldRedis
+		common.SetDatabaseTypes(oldType, oldLogType)
+		setting.StripeApiSecret, setting.StripeWebhookSecret, setting.StripePriceId = oldKey, oldSecret, oldPrice
+		common.QuotaPerUnit = oldQuota
+		_ = model.PurgeSubscriptionPlanCache()
+	})
+	setting.StripeApiSecret, setting.StripeWebhookSecret, setting.StripePriceId = "sk_test_fixture", "whsec_fixture", "price_test"
+	common.QuotaPerUnit = 500000
+	db := setupModelListControllerTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.TopUp{}, &model.Log{}, &model.SubscriptionPlan{}, &model.SubscriptionOrder{}, &model.UserSubscription{}))
+	u := model.User{Username: "stripe-test", Quota: 7}
+	require.NoError(t, db.Create(&u).Error)
+	plan := model.SubscriptionPlan{Title: "Test", PriceAmount: 2, Enabled: true, DurationUnit: "day", DurationValue: 1, TotalAmount: 5000}
+	require.NoError(t, db.Create(&plan).Error)
+	_ = model.PurgeSubscriptionPlanCache()
+
+	deliver := func(session, eventType, status string, valid bool) int {
+		body, err := common.Marshal(gin.H{"type": eventType, "data": gin.H{"object": gin.H{
+			"id": session, "status": "complete", "payment_status": status, "customer": "cus_fixture", "amount_total": 200, "currency": "usd",
+		}}})
+		require.NoError(t, err)
+		signature := "invalid"
+		if valid {
+			signed := webhook.GenerateTestSignedPayload(&webhook.UnsignedPayload{Payload: body, Secret: setting.StripeWebhookSecret})
+			signature = signed.Header
+		}
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/stripe/webhook", bytes.NewReader(body))
+		c.Request.Header.Set("Stripe-Signature", signature)
+		StripeWebhook(c)
+		c.Writer.WriteHeaderNow()
+		return w.Code
+	}
+	const completed = "checkout.session.completed"
+	const asyncPaid = "checkout.session.async_payment_succeeded"
+	topup := model.TopUp{UserId: u.Id, TradeNo: stripeTradeNo("cs_wallet"), Amount: 2, Money: 2, PaymentProvider: model.PaymentProviderStripe, PaymentMethod: model.PaymentMethodStripe, Status: common.TopUpStatusPending}
+	require.NoError(t, topup.Insert())
+	assert.Equal(t, http.StatusBadRequest, deliver("cs_wallet", completed, "paid", false))
+	assert.Equal(t, http.StatusOK, deliver("cs_unrelated", completed, "paid", true))
+	assert.Equal(t, http.StatusOK, deliver("cs_wallet", completed, "unpaid", true))
+	require.NoError(t, db.First(&topup, topup.Id).Error)
+	require.Equal(t, common.TopUpStatusPending, topup.Status)
+	// A broken subscription lookup must not be treated as an absent subscription.
+	require.NoError(t, db.Migrator().RenameTable("subscription_orders", "unavailable_orders"))
+	assert.Equal(t, http.StatusServiceUnavailable, deliver("cs_wallet", completed, "paid", true))
+	require.NoError(t, db.Migrator().RenameTable("unavailable_orders", "subscription_orders"))
+
+	require.NoError(t, db.Exec("CREATE TRIGGER fail_credit BEFORE UPDATE OF quota ON users BEGIN SELECT RAISE(ABORT, 'credit failed'); END").Error)
+	assert.Equal(t, http.StatusServiceUnavailable, deliver("cs_wallet", completed, "paid", true))
+	require.NoError(t, db.First(&topup, topup.Id).Error)
+	require.Equal(t, common.TopUpStatusPending, topup.Status)
+	require.NoError(t, db.First(&u, u.Id).Error)
+	assert.Equal(t, 7, u.Quota)
+	require.NoError(t, db.Exec("DROP TRIGGER fail_credit").Error)
+	assert.Equal(t, http.StatusOK, deliver("cs_wallet", completed, "paid", true))
+	assert.Equal(t, http.StatusOK, deliver("cs_wallet", asyncPaid, "paid", true))
+	require.NoError(t, db.First(&u, u.Id).Error)
+	assert.Equal(t, 1000007, u.Quota)
+	var logs int64
+	require.NoError(t, db.Model(&model.Log{}).Where("user_id = ? AND type = ?", u.Id, model.LogTypeTopup).Count(&logs).Error)
+	assert.Equal(t, int64(1), logs)
+
+	sub := model.SubscriptionOrder{UserId: u.Id, PlanId: plan.Id, TradeNo: stripeTradeNo("cs_plan"), Money: 2, PaymentProvider: model.PaymentProviderStripe, PaymentMethod: model.PaymentMethodStripe, Status: common.TopUpStatusPending}
+	require.NoError(t, sub.Insert())
+	require.NoError(t, db.Exec("CREATE TRIGGER fail_plan BEFORE INSERT ON user_subscriptions BEGIN SELECT RAISE(ABORT, 'activation failed'); END").Error)
+	assert.Equal(t, http.StatusServiceUnavailable, deliver("cs_plan", asyncPaid, "paid", true))
+	require.NoError(t, db.First(&sub, sub.Id).Error)
+	assert.Equal(t, common.TopUpStatusPending, sub.Status)
+	require.NoError(t, db.Exec("DROP TRIGGER fail_plan").Error)
+	for range 2 {
+		assert.Equal(t, http.StatusOK, deliver("cs_plan", asyncPaid, "paid", true))
+	}
+	var count int64
+	require.NoError(t, db.Model(&model.UserSubscription{}).Where("user_id = ? AND plan_id = ?", u.Id, plan.Id).Count(&count).Error)
+	assert.Equal(t, int64(1), count)
 }

@@ -1,3 +1,13 @@
+import {
+  AudioLines,
+  Check,
+  CodeXml,
+  Film,
+  Image,
+  Music2,
+  Play,
+  Sparkle,
+} from 'lucide-react'
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -16,23 +26,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import {
-  AudioLines,
-  Check,
-  CodeXml,
-  Film,
-  Image,
-  Music2,
-  Play,
-  Sparkle,
-} from 'lucide-react'
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { LoadingState } from '@/components/loading-state'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatNumber } from '@/lib/format'
+import { formatNumber, formatUseTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
+import type { FileWait } from '../hooks/use-animation-generation'
 import type { AnimationFileStream } from '../lib/animation-file-stream'
 import type { RecoveryProgress } from '../lib/file-recovery'
 import type { AnimationDraft } from '../types'
@@ -41,8 +43,10 @@ import './generation-progress.css'
 
 interface GenerationProgressProps {
   draft: AnimationDraft | null
+  pendingCode: string
   recovery: RecoveryProgress | null
   received: AnimationFileStream['received']
+  waiting: FileWait | null
   prompt: string
 }
 
@@ -97,11 +101,27 @@ function StoryboardArtwork({ compact }: { compact: boolean }) {
   )
 }
 
+function WaitTime({ startedAt }: { startedAt: number }) {
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [])
+  const seconds = Math.max(0, Math.floor((now - startedAt) / 1000))
+  return (
+    <span aria-live='off' className='tabular-nums'>
+      {formatUseTime(seconds)}
+    </span>
+  )
+}
+
 export function GenerationProgress({
   draft,
+  pendingCode,
   recovery,
   prompt,
   received,
+  waiting,
 }: GenerationProgressProps) {
   const { t, i18n } = useTranslation()
   const steps = [
@@ -122,9 +142,20 @@ export function GenerationProgress({
   }
   let active = 0
   if (draft) active = draft.composing && steps.length === 3 ? 2 : 1
-  const tail = draft?.code.trimEnd().slice(-640).split('\n').slice(-4)
-  const thinking = received.reasoning > 0 && !received.content
+  const code = draft?.code ?? pendingCode
+  const showCodePanel = Boolean(draft || pendingCode)
+  const showReasoningCount = !showCodePanel && received.reasoning > 0
+  const tail = code.trimEnd().slice(-640).split('\n').slice(-4)
+  const thinking =
+    !!waiting && (waiting.activity === 'thinking' || received.reasoning > 0)
+  const waitTime = waiting && (
+    <WaitTime key={waiting.startedAt} startedAt={waiting.startedAt} />
+  )
+  const waitLabel = waiting?.activity
+    ? t('Connected. Waiting for code…')
+    : t('Waiting for a response…')
   let progressLabel = thinking ? t('Thinking...') : steps[active].label
+  if (draft && waiting && !thinking) progressLabel = waitLabel
   if (recovery) {
     const values = {
       file: recovery.filename,
@@ -134,9 +165,15 @@ export function GenerationProgress({
         toIntlLocale(i18n.resolvedLanguage || i18n.language)
       ),
     }
-    progressLabel = recovery.resuming
-      ? t('Resuming {{file}} ({{attempt}}/2)…', values)
-      : t('Retrying {{file}} ({{attempt}}/2)…', values)
+    if (recovery.lowerReasoning) {
+      progressLabel = recovery.resuming
+        ? t('Resuming {{file}} with low reasoning ({{attempt}}/2)…', values)
+        : t('Retrying {{file}} with low reasoning ({{attempt}}/2)…', values)
+    } else {
+      progressLabel = recovery.resuming
+        ? t('Resuming {{file}} ({{attempt}}/2)…', values)
+        : t('Retrying {{file}} ({{attempt}}/2)…', values)
+    }
   }
   const size = formatNumber(
     thinking ? received.reasoning : received.content,
@@ -149,33 +186,51 @@ export function GenerationProgress({
         className='absolute inset-0 -z-10 bg-[radial-gradient(#93c5fd24_1px,transparent_1px)] mask-radial-from-10% mask-radial-to-75% bg-size-[18px_18px]'
       />
       <div className='relative grid h-25 w-full max-w-md place-items-center [@container(height>=23rem)]:h-30 [@container(height>=27rem)]:h-35'>
-        <StoryboardArtwork compact={!!draft} />
-        {draft ? (
+        <StoryboardArtwork compact={showCodePanel} />
+        {showCodePanel ? (
           <div className='flex size-full min-w-0 flex-col overflow-hidden rounded-xl border border-sky-200/15 bg-slate-950/70 shadow-lg'>
             <div className='flex h-10 shrink-0 items-center justify-between gap-2 border-b border-white/10 bg-white/5 pr-3 pl-22 text-xs text-slate-300'>
               <span className='shrink-0 font-mono text-sky-100'>
-                {draft.filename}
+                {draft?.filename ?? 'shared.js'}
               </span>
-              <span className='truncate tabular-nums [@container(width<24rem)]:hidden'>
-                {t('{{size}} characters received', { size })}
-              </span>
-              <span className='truncate tabular-nums [@container(width>=24rem)]:hidden'>
-                {size} {t('characters')}
-              </span>
-            </div>
-            <pre
-              aria-hidden='true'
-              className='mx-3 my-2 flex min-h-0 flex-1 flex-col justify-end overflow-hidden font-mono text-xs leading-5 text-sky-200'
-            >
-              {!draft.code && (
-                <span className='mb-auto h-4 w-1.5 bg-sky-200 motion-safe:animate-pulse' />
+              {waitTime ?? (
+                <>
+                  <span className='truncate tabular-nums [@container(width<24rem)]:hidden'>
+                    {t('{{size}} characters received', { size })}
+                  </span>
+                  <span className='truncate tabular-nums [@container(width>=24rem)]:hidden'>
+                    {size} {t('characters')}
+                  </span>
+                </>
               )}
-              {tail?.map((line, index) => (
-                <span key={index} className='shrink-0 truncate last:text-white'>
-                  {line}
+            </div>
+            {waiting && !code ? (
+              <div className='flex min-h-0 flex-1 items-center justify-center gap-2 px-4 text-xs leading-relaxed text-sky-200'>
+                <LoadingState inline size='sm' />
+                <span>
+                  {t(
+                    'The model may think for several minutes before writing code.'
+                  )}
                 </span>
-              ))}
-            </pre>
+              </div>
+            ) : (
+              <pre
+                aria-hidden='true'
+                className='mx-3 my-2 flex min-h-0 flex-1 flex-col justify-end overflow-hidden font-mono text-xs leading-5 text-sky-200'
+              >
+                {!code && (
+                  <span className='mb-auto h-4 w-1.5 bg-sky-200 motion-safe:animate-pulse' />
+                )}
+                {tail.map((line, index) => (
+                  <span
+                    key={index}
+                    className='shrink-0 break-all whitespace-pre-wrap last:text-white'
+                  >
+                    {line}
+                  </span>
+                ))}
+              </pre>
+            )}
           </div>
         ) : null}
       </div>
@@ -185,7 +240,7 @@ export function GenerationProgress({
       >
         <p className='text-lg font-semibold tracking-tight'>{progressLabel}</p>
         <p className='mt-1.5 truncate text-sm text-slate-300'>
-          {!draft && (thinking || received.content > 0) ? (
+          {showReasoningCount ? (
             <span aria-live='off' className='text-sky-200 tabular-nums'>
               {t('{{size}} characters received', { size })}
             </span>
@@ -194,7 +249,13 @@ export function GenerationProgress({
           )}
         </p>
         <p className='mt-1 text-xs text-slate-400'>
-          {t('You can switch menus while this tab stays open.')}
+          {!draft && waiting ? (
+            <>
+              {waitLabel} · {waitTime}
+            </>
+          ) : (
+            t('You can switch menus while this tab stays open.')
+          )}
         </p>
       </div>
       <ol className='mt-[clamp(1rem,7cqh,2.5rem)] flex w-full max-w-sm justify-center'>

@@ -253,7 +253,7 @@ describe('API key batch patch', () => {
         ['quota'],
         2
       ),
-      { unlimited_quota: false, remain_quota: 0 }
+      { unlimited_quota: false, remain_quota: 0, quota_reset_period: 'never' }
     )
   })
 

@@ -50,7 +50,6 @@ const settings = {
   chat_protocol: 'chat_completions',
   chat_base_url: '',
   chat_token_id: 0,
-  chat_group: '',
   chat_model: '',
   app_secret_configured: true,
   chat_key_configured: false,
@@ -81,7 +80,7 @@ function renderSettings() {
   }
 }
 
-it('stacks connection and group settings on narrow screens and keeps chat full width', async () => {
+it('stacks connection and group settings on narrow screens and keeps chat in its own tab', async () => {
   const callback_path = `/api/${'a'.repeat(90)}/webhook`
   get.mockResolvedValue({
     data: { success: true, data: { ...settings, callback_path } },
@@ -104,7 +103,7 @@ it('stacks connection and group settings on narrow screens and keeps chat full w
     ).toHaveClass('break-all')
     for (const label of [
       'Allowed QQ groups',
-      'Channel notification QQ groups',
+      'QQ notification groups',
       'QQ groups with automatic admission',
     ]) {
       expect(
@@ -112,16 +111,105 @@ it('stacks connection and group settings on narrow screens and keeps chat full w
       ).toBeVisible()
     }
     expect(
-      within(groups).getByText(/GROUP_JOIN_REQUEST.*网站用户名/)
+      within(groups).getByText(
+        /GROUP_JOIN_REQUEST.*网站用户名.*站点用户名.*email.*ID/
+      )
     ).toBeVisible()
     expect(within(groups).queryByText(/网站入群验证码/)).toBeNull()
     expect(within(groups).getByRole('button', { name: 'Manage' })).toBeVisible()
     expect(screen.queryByPlaceholderText('Group remark')).toBeNull()
-    const chat = within(layout).getByRole('region', { name: 'AI Chat' })
-    expect(chat).toHaveClass('col-span-full')
+    expect(screen.queryByRole('heading', { name: 'AI Chat' })).toBeNull()
+    const general = screen.getByRole('tab', {
+      name: 'General Settings',
+      selected: true,
+    })
+    const user = userEvent.setup()
+    general.focus()
+    await user.keyboard('{ArrowRight}')
+    const chatTab = screen.getByRole('tab', { name: 'AI Chat' })
+    expect(chatTab).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(chatTab).toHaveAttribute('aria-selected', 'true')
+    expect(layout).not.toBeVisible()
+    const chat = screen.getByRole('tabpanel', { name: 'AI Chat' })
     expect(
       within(chat).getByRole('button', { name: 'Disabled', pressed: true })
     ).toBeVisible()
+  } finally {
+    cleanup()
+  }
+})
+
+it('requires a model and an auto-approval group before opting into AI admission', async () => {
+  get.mockResolvedValue({ data: { success: true, data: settings } })
+  put.mockImplementation(
+    async (_url: string, values: Record<string, unknown>) => ({
+      data: {
+        success: true,
+        data: { ...settings, ...values, revision: 'updated' },
+      },
+    })
+  )
+  const user = userEvent.setup()
+  const cleanup = renderSettings()
+  try {
+    const name = 'AI-assisted admission'
+    const toggle = await screen.findByRole('switch', { name })
+    expect(toggle).not.toBeChecked()
+    expect(toggle).toHaveAttribute('aria-disabled', 'true')
+    await user.click(
+      screen.getByLabelText('QQ groups with automatic admission')
+    )
+    await user.click(
+      await screen.findByRole('option', { name: 'example-group' })
+    )
+    await user.keyboard('{Escape}')
+    expect(toggle).toHaveAttribute('aria-disabled', 'true')
+    await user.click(screen.getByRole('tab', { name: 'AI Chat' }))
+    await user.click(screen.getByRole('button', { name: 'External' }))
+    await user.type(
+      screen.getByLabelText('API Base URL'),
+      'https://example.com/v1'
+    )
+    await user.type(screen.getByLabelText('API Key'), 'test-key')
+    await user.type(screen.getByLabelText('Model'), 'test-model')
+    await user.click(screen.getByRole('tab', { name: 'General Settings' }))
+    expect(toggle).not.toHaveAttribute('aria-disabled', 'true')
+    expect(
+      screen.getByText(/After masking recognized account details/)
+    ).toBeVisible()
+    expect(toggle).not.toBeChecked()
+    toggle.focus()
+    await user.keyboard(' ')
+    expect(toggle).toBeChecked()
+    await user.click(screen.getByRole('button', { name: /save changes/i }))
+    await waitFor(() =>
+      expect(put).toHaveBeenCalledWith(
+        '/api/option/qqbot',
+        expect.objectContaining({
+          ai_admission_enabled: true,
+          admission_groups: 'example-group',
+        })
+      )
+    )
+    await waitFor(() =>
+      expect(screen.getByRole('switch', { name })).not.toHaveAttribute(
+        'aria-disabled',
+        'true'
+      )
+    )
+    expect(screen.getByRole('switch', { name })).toBeChecked()
+    await user.click(screen.getByRole('tab', { name: 'AI Chat' }))
+    await user.click(screen.getByRole('button', { name: 'Disabled' }))
+    await user.click(screen.getByRole('tab', { name: 'General Settings' }))
+    expect(screen.getByRole('switch', { name })).not.toBeChecked()
+    await user.click(screen.getByRole('button', { name: /save changes/i }))
+    await waitFor(() =>
+      expect(put).toHaveBeenLastCalledWith(
+        '/api/option/qqbot',
+        expect.objectContaining({ ai_admission_enabled: false })
+      )
+    )
   } finally {
     cleanup()
   }
@@ -287,31 +375,109 @@ it('shows discovery instructions and discards unsaved changes on cancel', async 
   }
 })
 
-it('loads groups and models for the selected key and clears them when switching to external', async () => {
-  get.mockImplementation(
-    async (url: string, config?: { params?: { group?: string } }) => {
-      if (url.startsWith('/api/token/')) {
-        return {
-          data: {
-            success: true,
-            data: { items: [{ id: 34, name: 'Bot key', status: 1 }], total: 1 },
-          },
-        }
-      }
-      if (url.endsWith('/chat-options')) {
-        return {
-          data: {
-            success: true,
-            data: {
-              groups: ['vip'],
-              models: config?.params?.group === 'vip' ? ['bot-model'] : [],
+it('explains a saved key with an unavailable route without loading stale groups', async () => {
+  const token = {
+    id: 38,
+    name: 'Old key',
+    status: 1,
+    unlimited_quota: false,
+    remain_quota: 50,
+    expired_time: -1,
+    routing_template_available: false,
+    routing_template_id: 'missing',
+  }
+  get.mockImplementation(async (url: string) => ({
+    data: {
+      success: true,
+      data: url.startsWith('/api/token/')
+        ? { items: [token], total: 1 }
+        : url.endsWith('/chat-options')
+          ? { groups: ['vip'], models: ['old-model'] }
+          : {
+              ...settings,
+              chat_source: 'builtin',
+              chat_token_id: 38,
+              chat_group: 'vip',
+              chat_model: 'old-model',
             },
+    },
+  }))
+  const cleanup = renderSettings()
+  try {
+    await userEvent
+      .setup()
+      .click(await screen.findByRole('tab', { name: 'AI Chat' }))
+    expect(
+      await screen.findByText('Routing template is unavailable')
+    ).toBeVisible()
+    expect(screen.queryByRole('combobox', { name: 'Group' })).toBeNull()
+    expect(screen.getByRole('combobox', { name: 'Model' })).toBeDisabled()
+    expect(get.mock.calls.some(([url]) => url.endsWith('/chat-options'))).toBe(
+      false
+    )
+  } finally {
+    cleanup()
+  }
+})
+
+it('loads models directly from the key and clears them when switching to external', async () => {
+  get.mockImplementation(async (url: string) => {
+    if (url.startsWith('/api/token/')) {
+      return {
+        data: {
+          success: true,
+          data: {
+            items: [
+              {
+                id: 34,
+                name: 'Bot key',
+                status: 1,
+                unlimited_quota: false,
+                remain_quota: 10,
+                expired_time: -1,
+              },
+              {
+                id: 35,
+                name: 'codex',
+                status: 1,
+                unlimited_quota: true,
+                remain_quota: 0,
+                expired_time: -1,
+              },
+              {
+                id: 36,
+                name: 'Past',
+                status: 1,
+                unlimited_quota: false,
+                remain_quota: 10,
+                expired_time: 1,
+              },
+              {
+                id: 37,
+                name: 'Empty',
+                status: 1,
+                unlimited_quota: false,
+                remain_quota: 0,
+                expired_time: -1,
+              },
+            ],
+            total: 4,
           },
-        }
+        },
       }
-      return { data: { success: true, data: settings } }
     }
-  )
+    if (url.endsWith('/chat-options')) {
+      return {
+        data: {
+          success: true,
+          data: {
+            models: ['bot-model'],
+          },
+        },
+      }
+    }
+    return { data: { success: true, data: settings } }
+  })
   put.mockImplementation(
     async (_url: string, values: Record<string, unknown>) => ({
       data: {
@@ -326,26 +492,54 @@ it('loads groups and models for the selected key and clears them when switching 
     expect(
       await screen.findByRole('heading', { name: 'QQ connection' })
     ).toBeTruthy()
-    expect(screen.getByRole('heading', { name: 'AI Chat' })).toBeTruthy()
+    const chat = screen.getByRole('tab', { name: 'AI Chat' })
+    await user.click(chat)
+    expect(screen.getByRole('heading', { name: 'AI Chat' })).toBeVisible()
     await user.click(screen.getByRole('button', { name: 'Built-in' }))
     expect(screen.getByText('OpenAI Chat Completions')).toBeTruthy()
+    expect(
+      screen.getByText(/attached images and recent messages/)
+    ).toBeVisible()
     expect(screen.queryByLabelText('API Base URL')).toBeNull()
     const key = await screen.findByRole('combobox', { name: 'API Key' })
     await waitFor(() => expect((key as HTMLInputElement).disabled).toBe(false))
+    await user.click(key)
+    for (const reason of [
+      /codex.*quota limit/i,
+      /Past.*Expired/,
+      /Empty.*Exhausted/,
+    ]) {
+      expect(
+        await screen.findByRole('option', { name: reason })
+      ).toHaveAttribute('aria-disabled', 'true')
+    }
+    expect(get.mock.calls.some(([url]) => url.endsWith('/chat-options'))).toBe(
+      false
+    )
     await user.type(key, 'Bot')
     await user.click(await screen.findByRole('option', { name: 'Bot key' }))
-    const group = screen.getByRole('combobox', { name: 'Group' })
+    expect(screen.queryByRole('combobox', { name: 'Group' })).toBeNull()
     await waitFor(() =>
-      expect((group as HTMLInputElement).disabled).toBe(false)
+      expect(get).toHaveBeenCalledWith(
+        '/api/option/qqbot/chat-options',
+        expect.objectContaining({
+          params: { token_id: 34, protocol: 'chat_completions' },
+        })
+      )
     )
-    await user.type(group, 'vip')
-    await user.click(await screen.findByRole('option', { name: 'vip' }))
     const model = screen.getByRole('combobox', { name: 'Model' })
     await waitFor(() =>
       expect((model as HTMLInputElement).disabled).toBe(false)
     )
     await user.type(model, 'bot')
     await user.click(await screen.findByRole('option', { name: 'bot-model' }))
+    const effort = screen.getByLabelText('Reasoning Effort')
+    expect(effort).toHaveTextContent('Low')
+    await user.click(effort)
+    expect(
+      (await screen.findAllByRole('option')).map((item) => item.textContent)
+    ).toEqual(['Low', 'Medium', 'High'])
+    await user.click(await screen.findByRole('option', { name: 'High' }))
     await user.click(screen.getByRole('button', { name: /save changes/i }))
     await waitFor(() =>
       expect(put).toHaveBeenCalledWith(
@@ -353,7 +547,7 @@ it('loads groups and models for the selected key and clears them when switching 
         expect.objectContaining({
           chat_source: 'builtin',
           chat_token_id: 34,
-          chat_group: 'vip',
+          chat_reasoning_effort: 'high',
           chat_model: 'bot-model',
           chat_key: '',
         })
@@ -365,7 +559,10 @@ it('loads groups and models for the selected key and clears them when switching 
           .disabled
       ).toBe(false)
     )
+    expect(put.mock.calls[0][1]).not.toHaveProperty('chat_group')
+    expect(chat).toHaveAttribute('aria-selected', 'true')
     await user.click(screen.getByRole('button', { name: 'External' }))
+    expect(screen.getByLabelText('Reasoning Effort')).toHaveTextContent('Low')
     expect(screen.queryByRole('combobox', { name: 'Group' })).toBeNull()
     expect(
       (screen.getByLabelText('API Base URL') as HTMLInputElement).value
@@ -379,6 +576,41 @@ it('loads groups and models for the selected key and clears them when switching 
   }
 })
 
+it('defaults obsolete levels to low and preserves valid effort across protocols', async () => {
+  get.mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        ...settings,
+        chat_source: 'external',
+        chat_reasoning_effort: 'minimal',
+      },
+    },
+  })
+  const user = userEvent.setup()
+  const cleanup = renderSettings()
+  try {
+    await user.click(await screen.findByRole('tab', { name: 'AI Chat' }))
+    expect(await screen.findByLabelText('Reasoning Effort')).toHaveTextContent(
+      'Low'
+    )
+    await user.click(screen.getByLabelText('Reasoning Effort'))
+    await user.click(await screen.findByRole('option', { name: 'Medium' }))
+    await user.click(screen.getByLabelText('API protocol'))
+    await user.click(
+      await screen.findByRole('option', { name: 'Anthropic Messages' })
+    )
+    const effort = screen.getByLabelText('Reasoning Effort')
+    expect(effort).toHaveTextContent('Medium')
+    await user.click(effort)
+    expect(
+      (await screen.findAllByRole('option')).map((item) => item.textContent)
+    ).toEqual(['Low', 'Medium', 'High'])
+  } finally {
+    cleanup()
+  }
+})
+
 it('fetches the external model list with the current settings and supports keyboard selection', async () => {
   get.mockResolvedValue({ data: { success: true, data: settings } })
   post.mockResolvedValue({
@@ -387,6 +619,8 @@ it('fetches the external model list with the current settings and supports keybo
   const user = userEvent.setup()
   const cleanup = renderSettings()
   try {
+    const chat = await screen.findByRole('tab', { name: 'AI Chat' })
+    await user.click(chat)
     await user.click(await screen.findByRole('button', { name: 'External' }))
     const fetch = screen.getByRole<HTMLButtonElement>('button', {
       name: 'Fetch Models',
@@ -411,6 +645,13 @@ it('fetches the external model list with the current settings and supports keybo
     await screen.findByRole('option', { name: 'model-beta' })
     await user.keyboard('{ArrowDown}{Enter}')
     expect(model.value).toBe('model-beta')
+    await user.click(screen.getByRole('tab', { name: 'General Settings' }))
+    expect(screen.queryByRole('combobox', { name: 'Model' })).toBeNull()
+    await user.click(chat)
+    expect(screen.getByRole('combobox', { name: 'Model' })).toHaveValue(
+      'model-beta'
+    )
+    expect(screen.getByLabelText('API Key')).toHaveValue('unsaved-key')
     expect(put).not.toHaveBeenCalled()
 
     await user.type(screen.getByLabelText('API Key'), '-edited')
@@ -445,6 +686,7 @@ it.each([
     const user = userEvent.setup()
     const cleanup = renderSettings()
     try {
+      await user.click(await screen.findByRole('tab', { name: 'AI Chat' }))
       await user.click(
         await screen.findByRole('button', { name: 'Fetch Models' })
       )
@@ -489,10 +731,7 @@ it('searches by remark without QQ permission and saves notifications using the O
       'Support'
     )
     await user.click(screen.getByRole('button', { name: 'Apply' }))
-    await user.type(
-      screen.getByLabelText('Channel notification QQ groups'),
-      'Supp'
-    )
+    await user.type(screen.getByLabelText('QQ notification groups'), 'Supp')
     await user.click(await screen.findByRole('option', { name: /Support/ }))
     expect(screen.getAllByText('Support').length).toBeGreaterThanOrEqual(2)
     await user.click(screen.getByRole('button', { name: /save changes/i }))
@@ -590,7 +829,7 @@ it('keeps group and private switches independent and stays on the commands tab a
       success: true,
       data: {
         ...settings,
-        disabled_commands: ['group.balance'],
+        disabled_commands: ['group.balance', 'group.diagnose'],
         revision: 'saved',
       },
     },
@@ -608,6 +847,17 @@ it('keeps group and private switches independent and stays on the commands tab a
     await user.click(balance('Group commands'))
     expect(balance('Group commands')).not.toBeChecked()
     expect(balance('Private commands')).toBeChecked()
+    const diagnostics = screen.getByRole('switch', {
+      name: /Request diagnostics/,
+    })
+    expect(diagnostics).toBeChecked()
+    expect(
+      within(
+        screen.getByRole('region', { name: 'Private commands' })
+      ).queryByRole('switch', { name: /Request diagnostics/ })
+    ).toBeNull()
+    await user.click(diagnostics)
+    expect(diagnostics).not.toBeChecked()
     await user.click(screen.getByRole('tab', { name: 'General Settings' }))
     expect(
       screen.getByRole('switch', { name: 'Enable QQ Bot' })
@@ -619,7 +869,7 @@ it('keeps group and private switches independent and stays on the commands tab a
       expect(put).toHaveBeenCalledWith(
         '/api/option/qqbot',
         expect.objectContaining({
-          disabled_commands: ['group.balance'],
+          disabled_commands: ['group.balance', 'group.diagnose'],
           groups: settings.groups,
           revision: 'original',
         })
@@ -675,6 +925,62 @@ it('restores saved command switches on reset and sends an empty list when re-ena
         expect.objectContaining({ disabled_commands: [] })
       )
     )
+  } finally {
+    cleanup()
+  }
+})
+
+it('saves notification switches separately from commands and restores them on reset', async () => {
+  const saved = {
+    ...settings,
+    disabled_commands: ['group.price'],
+    disabled_notifications: ['channel.fault'],
+  }
+  get.mockResolvedValue({ data: { success: true, data: saved } })
+  put.mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        ...saved,
+        disabled_notifications: ['channel.fault', 'group.ratio'],
+        revision: 'saved',
+      },
+    },
+  })
+  const cleanup = renderSettings()
+  try {
+    const user = userEvent.setup()
+    const tab = await screen.findByRole('tab', { name: 'Notification control' })
+    await user.click(tab)
+    const toggle = (name: string) => screen.getByRole('switch', { name })
+    expect(toggle('Channel failures')).not.toBeChecked()
+    expect(toggle('Channel recoveries')).toBeChecked()
+    expect(toggle('Group request price changes')).toBeChecked()
+    toggle('Group ratio changes').focus()
+    await user.keyboard(' ')
+    expect(toggle('Group ratio changes')).not.toBeChecked()
+    await user.click(screen.getByRole('button', { name: 'Reset' }))
+    expect(toggle('Group ratio changes')).toBeChecked()
+    await user.click(toggle('Group ratio changes'))
+    await user.click(screen.getByRole('tab', { name: 'Command control' }))
+    await user.click(tab)
+    expect(toggle('Group ratio changes')).not.toBeChecked()
+    await user.click(screen.getByRole('button', { name: /save changes/i }))
+    await waitFor(() =>
+      expect(put).toHaveBeenCalledWith(
+        '/api/option/qqbot',
+        expect.objectContaining({
+          disabled_commands: ['group.price'],
+          disabled_notifications: ['channel.fault', 'group.ratio'],
+        })
+      )
+    )
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Reset' })).toBeDisabled()
+    )
+    expect(tab).toHaveAttribute('aria-selected', 'true')
+    expect(toggle('Group ratio changes')).not.toBeChecked()
+    expect(toggle('Models listed')).toBeChecked()
   } finally {
     cleanup()
   }

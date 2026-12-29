@@ -54,12 +54,22 @@ const routeStatusSchema = z.object({
 
 export type RouteStatus = z.infer<typeof routeStatusSchema>
 
+export const quotaResetPeriodSchema = z.enum([
+  'never',
+  'daily',
+  'weekly',
+  'monthly',
+])
+
 export const apiKeySchema = z.object({
   id: z.number(),
   name: z.string(),
   key: z.string(),
   status: z.number(), // 1: enabled, 2: disabled, 3: expired, 4: exhausted
   remain_quota: z.number(),
+  quota_limit: z.number().optional(),
+  quota_reset_period: quotaResetPeriodSchema.optional(),
+  quota_next_reset_at: z.number().optional(),
   used_quota: z.number(),
   unlimited_quota: z.boolean(),
   expired_time: z.number(), // -1 for never expires
@@ -125,6 +135,9 @@ export interface ApiKeyFormData {
   routing_template_id?: string
   name: string
   remain_quota: number
+  quota_limit?: number
+  quota_reset_period?: z.infer<typeof quotaResetPeriodSchema>
+  reset_quota?: boolean
   expired_time: number
   unlimited_quota: boolean
   model_limits_enabled: boolean
@@ -132,6 +145,7 @@ export interface ApiKeyFormData {
   allow_ips: string
   allow_user_quota_query: boolean
   group: string
+  follow_user_group?: boolean
   auto_groups: string[]
   cross_group_retry: boolean
   group_route_config: string

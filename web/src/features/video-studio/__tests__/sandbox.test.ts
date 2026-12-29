@@ -26,7 +26,13 @@ import { VIDEO_SANDBOX_DOCUMENT } from '../lib/sandbox'
 async function preview(
   renderer: '2d' | 'webgl2' | 'svg',
   opening: string,
-  decodeMs = 0
+  decodeMs = 0,
+  check?: {
+    times: number[]
+    scene: string
+    first?: string
+    libraries?: { three: string; gsap: string }
+  }
 ) {
   vi.useFakeTimers()
   const spec = {
@@ -46,8 +52,9 @@ async function preview(
     files: {
       shared: 'function createShared(){ return {} }',
       scenes: [
-        `function renderScene(){ return ${JSON.stringify(opening)} }`,
-        'function renderScene(ctx){ ctx.drawWave() }',
+        check?.first ??
+          `function renderScene(){ return ${JSON.stringify(opening)} }`,
+        check?.scene ?? 'function renderScene(ctx){ ctx.drawWave() }',
       ],
     },
   })
@@ -83,7 +90,11 @@ async function preview(
       onmessage: (_event: { data: unknown }) => {},
     }
     constructor(source: string) {
-      new Function('self', 'OffscreenCanvas', source)(this.scope, Canvas)
+      new Function('self', 'OffscreenCanvas', 'globalThis', source)(
+        this.scope,
+        Canvas,
+        this.scope
+      )
     }
     postMessage(data: unknown) {
       this.scope.onmessage({ data })
@@ -125,9 +136,15 @@ async function preview(
         data: { source: 'video-studio', compileId: 1, ...message },
       })
     )
-    await vi.advanceTimersByTimeAsync(decodeMs)
+    await vi.runAllTimersAsync()
   }
-  await send({ type: 'compile', code, spec })
+  await send({
+    type: 'compile',
+    code,
+    spec,
+    checkTimes: check?.times,
+    libraries: check?.libraries,
+  })
   return {
     frames,
     events: parent.postMessage,
@@ -194,3 +211,75 @@ it.each(['webgl2', 'svg'] as const)(
     )
   }
 )
+
+it.each([3, 9, 899 / 60])(
+  'detects a later scene failure at %s before playback without exposing exception text',
+  async (time) => {
+    const player = await preview('2d', pearl, 0, {
+      times: [0, 3, 9, 899 / 60],
+      scene: `function renderScene(ctx,t){ if(t===${time}) throw new TypeError("private detail"); ctx.drawWave() }`,
+    })
+    expect(player.frames).toEqual([])
+    expect(player.events).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'preview-error',
+        reason: 'frame-failed',
+        time,
+        errorType: 'TypeError',
+      }),
+      '*'
+    )
+    expect(JSON.stringify(player.events.mock.calls)).not.toMatch(
+      /private detail|preview-ready|scene-change|playback-time/
+    )
+  }
+)
+
+it('discards checked frames and starts playback at zero with clean scene state', async () => {
+  const player = await preview('2d', pearl, 0, {
+    times: [0, 3, 9, 899 / 60],
+    scene:
+      'let last = -1; function renderScene(ctx,t){ if (t<=last) throw Error(); last=t; ctx.drawWave() }',
+  })
+  expect(player.frames).toEqual([expect.stringContaining(pearl)])
+  await player.seek(3)
+  expect(player.frames).toEqual([expect.stringContaining(pearl), 'wave'])
+  expect(player.events).toHaveBeenCalledWith(
+    expect.objectContaining({ type: 'preview-ready' }),
+    '*'
+  )
+})
+
+it('checks the next scene even if the first one failed and reports each only once', async () => {
+  const player = await preview('2d', pearl, 0, {
+    times: [0, 1, 3, 9],
+    first: 'function renderScene(ctx){ctx.missing()}',
+    scene: 'function renderScene(){missing()}',
+  })
+  expect(player.events).toHaveBeenCalledWith(
+    expect.objectContaining({
+      type: 'preview-error',
+      time: 0,
+      errorType: 'TypeError',
+      otherScenes: [1],
+    }),
+    '*'
+  )
+  expect(player.frames).toEqual([])
+})
+
+it('makes the same libraries available by name and on the worker global in all scenes', async () => {
+  const player = await preview('webgl2', pearl, 0, {
+    times: [0, 3],
+    libraries: {
+      three: 'exports.Scene = class {}',
+      gsap: 'exports.gsap={ticker:{remove(){},sleep(){}}}',
+    },
+    first:
+      'function renderScene(ctx) { if (self.THREE !== THREE || globalThis.gsap !== gsap) throw Error(); ctx.drawWave() }',
+    scene:
+      'function renderScene(ctx) { const THREE = globalThis.THREE; new THREE.Scene(); ctx.drawWave() }',
+  })
+  await player.seek(3)
+  expect(player.frames).toEqual(['wave', 'wave'])
+})

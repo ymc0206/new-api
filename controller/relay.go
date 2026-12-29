@@ -61,13 +61,10 @@ func relayHandler(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIErro
 }
 
 func geminiRelayHandler(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
-	var err *types.NewAPIError
-	if strings.Contains(c.Request.URL.Path, "embed") {
-		err = relay.GeminiEmbeddingHandler(c, info)
-	} else {
-		err = relay.GeminiHelper(c, info)
+	if info.IsNativeGeminiEmbedding() {
+		return relay.GeminiEmbeddingHandler(c, info)
 	}
-	return err
+	return relay.GeminiHelper(c, info)
 }
 
 func Relay(c *gin.Context, relayFormat types.RelayFormat) {
@@ -295,7 +292,7 @@ func writeRelayErrorResponse(c *gin.Context, ws *websocket.Conn, relayFormat typ
 	}
 	preparation := prepareRelayErrorResponse(c, err, requestId)
 	err = preparation.Err
-	logger.LogError(c, fmt.Sprintf("relay error: %s", common.LocalLogPreview(preparation.LogMessage)))
+	logger.LogError(c, common.LogText("relay error: %s", common.LocalLogPreview(preparation.LogMessage)))
 
 	if relayFormat == types.RelayFormatOpenAIRealtime {
 		helper.WssError(c, ws, err.ToOpenAIError(common.UpstreamAddresses(c)...))
@@ -403,6 +400,7 @@ const relayErrorResponsePreparationKey = "relay_error_response_preparation"
 
 type relayErrorResponsePreparation struct {
 	Err                *types.NewAPIError
+	PolicyErr          *types.NewAPIError
 	LogMessage         string
 	OriginalStatusCode int
 	OriginalMessage    string
@@ -514,7 +512,11 @@ func prepareRelayErrorResponse(c *gin.Context, err *types.NewAPIError, requestId
 			}
 		}
 	}
-	logMessage := err.Error()
+	// Match final response rules on the client detail. Keep provider diagnostics
+	// out of the error used by deferred refunds and request policy reporting.
+	policyErr := err
+	logMessage := policyErr.Error()
+	err = policyErr.ForClient()
 	originalMessage := logMessage
 	if originalErr := err.InternalError(); originalErr != nil {
 		originalMessage = originalErr.Error()
@@ -528,10 +530,16 @@ func prepareRelayErrorResponse(c *gin.Context, err *types.NewAPIError, requestId
 	}
 	setRelayResponseRequestId(err, requestId)
 	userMessage := err.Error()
-	if !messageReplaced {
+	if !messageReplaced && err != policyErr {
+		userMessage = err.MaskSensitiveError(common.UpstreamAddresses(c)...)
+	} else if !messageReplaced {
 		userMessage = common.MaskSensitiveInfo(userMessage, common.UpstreamAddresses(c)...)
 	}
-	preparation := &relayErrorResponsePreparation{Err: err, LogMessage: logMessage, OriginalStatusCode: originalStatusCode, OriginalMessage: originalMessage, UserStatusCode: err.StatusCode, UserMessage: userMessage, CustomErrorApplied: customErrorApplied}
+	preparation := &relayErrorResponsePreparation{
+		Err: err, PolicyErr: policyErr, LogMessage: logMessage,
+		OriginalStatusCode: originalStatusCode, OriginalMessage: originalMessage,
+		UserStatusCode: err.StatusCode, UserMessage: userMessage, CustomErrorApplied: customErrorApplied,
+	}
 	if c != nil {
 		c.Set(relayErrorResponsePreparationKey, preparation)
 	}
@@ -565,7 +573,7 @@ func formatRelayErrorLogContent(err *types.NewAPIError) string {
 func relayErrorLogDetails(c *gin.Context, err *types.NewAPIError) (int, string) {
 	if c != nil {
 		if value, exists := c.Get(relayErrorResponsePreparationKey); exists {
-			if preparation, ok := value.(*relayErrorResponsePreparation); ok && preparation != nil && preparation.Err == err {
+			if preparation, ok := value.(*relayErrorResponsePreparation); ok && preparation != nil && (preparation.PolicyErr == err || preparation.Err == err) {
 				return preparation.UserStatusCode, formatRelayErrorStatusMessage(
 					preparation.UserStatusCode,
 					preparation.UserMessage,
@@ -1243,12 +1251,30 @@ func respondTaskError(c *gin.Context, taskErr *taskdto.TaskError) {
 	c.JSON(public.StatusCode, &public)
 }
 
-// taskSubmissionAPIError adapts a task error for the shared relay error paths.
-// TaskError.Error is nil for many local rejections, so fall back to the message.
+// taskSubmissionAPIError 将任务提交错误适配为共享 Relay 错误类型。
+// 若底层已携带 NewAPIError，直接保留其错误码、来源与重试/日志标记；
+// 其余本机拒绝保留为 ErrorTypeNewAPIError，避免被误归因为上游响应；
+// 传输层失败保留 ErrorCodeDoRequestFailed，其余上游失败走 ErrorCodeBadResponseStatusCode。
 func taskSubmissionAPIError(taskErr *taskdto.TaskError) *types.NewAPIError {
+	if taskErr == nil {
+		return nil
+	}
+	if apiErr, ok := errors.AsType[*types.NewAPIError](taskErr.Error); ok && apiErr != nil {
+		return apiErr
+	}
 	err := taskErr.Error
 	if err == nil {
 		err = errors.New(taskErr.Message)
+	}
+	if taskErr.LocalError {
+		code := types.ErrorCode(taskErr.Code)
+		if code == "" {
+			code = types.ErrorCodeInvalidRequest
+		}
+		return types.NewErrorWithStatusCode(err, code, taskErr.StatusCode)
+	}
+	if taskErr.Code == string(types.ErrorCodeDoRequestFailed) {
+		return types.NewErrorWithStatusCode(err, types.ErrorCodeDoRequestFailed, taskErr.StatusCode)
 	}
 	return types.NewOpenAIError(err, types.ErrorCodeBadResponseStatusCode, taskErr.StatusCode)
 }
@@ -1258,6 +1284,12 @@ func taskSubmissionAPIError(taskErr *taskdto.TaskError) *types.NewAPIError {
 func decideTaskRetry(c *gin.Context, taskErr *taskdto.TaskError, retryTimes int) service.PolicyDecision {
 	stop := service.PolicyDecision{Action: "stop", Source: "system"}
 	retry := service.PolicyDecision{Action: "retry", Reason: "retry_status_matched", Source: "system"}
+	skipRetry := false
+	if taskErr != nil {
+		if apiErr, ok := errors.AsType[*types.NewAPIError](taskErr.Error); ok && !types.IsChannelError(apiErr) && types.IsSkipRetryError(apiErr) {
+			skipRetry = true
+		}
+	}
 	switch {
 	case taskErr == nil:
 		stop.Reason = "request_completed"
@@ -1265,6 +1297,12 @@ func decideTaskRetry(c *gin.Context, taskErr *taskdto.TaskError, retryTimes int)
 		stop.Reason = "task_accepted"
 	case requestplugin.Stopped(taskErr):
 		stop.Reason, stop.Source = "local_rejection", "plugin"
+	case skipRetry:
+		if taskErr.LocalError {
+			stop.Reason = "local_rejection"
+		} else {
+			stop.Reason = "non_retryable_error"
+		}
 	case service.ShouldSkipRetryAfterChannelAffinityFailure(c):
 		stop.Reason, stop.Source = "strict_session", "session_rule"
 		if source := service.RequestPolicy(c).SessionModeSource; source != "" {

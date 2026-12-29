@@ -53,8 +53,8 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
-import { formatCurrencyFromUSD } from '@/lib/currency'
-import { formatQuota } from '@/lib/format'
+import { formatQuotaWithCurrency, getCurrencyDisplay } from '@/lib/currency'
+import { formatNumber, formatQuota } from '@/lib/format'
 
 import { useBillingHistory } from '../../hooks/use-billing-history'
 import {
@@ -63,6 +63,12 @@ import {
   formatTimestamp,
 } from '../../lib/billing'
 import type { BillingRecordType } from '../../types'
+
+const historyAmountOptions = {
+  digitsLarge: 2,
+  digitsSmall: 2,
+  abbreviate: false,
+}
 
 interface BillingHistoryDialogProps {
   open: boolean
@@ -155,6 +161,7 @@ export function BillingHistoryDialog({
         }
     }
   }
+  const showTokens = getCurrencyDisplay().meta.kind === 'tokens'
 
   const handleConfirmComplete = async () => {
     if (confirmTradeNo) {
@@ -478,7 +485,12 @@ export function BillingHistoryDialog({
                             className={`text-sm font-semibold tabular-nums ${record.quota < 0 ? 'text-destructive' : 'text-success'}`}
                           >
                             {record.quota > 0 ? '+' : ''}
-                            {formatQuota(record.quota)}
+                            {showTokens && record.type === 'online_topup'
+                              ? formatQuotaWithCurrency(
+                                  record.quota,
+                                  historyAmountOptions
+                                )
+                              : formatQuota(record.quota)}
                           </div>
                         </div>
                         {record.type === 'online_topup' && (
@@ -487,11 +499,7 @@ export function BillingHistoryDialog({
                               {t('Payment')}
                             </p>
                             <div className='text-sm font-semibold tabular-nums'>
-                              {formatCurrencyFromUSD(record.money, {
-                                digitsLarge: 2,
-                                digitsSmall: 2,
-                                abbreviate: false,
-                              })}
+                              {formatNumber(record.money)}
                             </div>
                           </div>
                         )}

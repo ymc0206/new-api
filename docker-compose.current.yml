@@ -6,8 +6,8 @@ services:
     image: ghcr.io/ymc0206/new-api:latest
     container_name: new-api
     restart: always
-    # Allow the application to finish active SSE requests before Docker sends SIGKILL.
-    stop_grace_period: 130s
+    # Allow active streams and the final accounting flush to finish before SIGKILL.
+    stop_grace_period: 3m
     command: --log-dir /app/logs
     ports:
       - "127.0.0.1:3000:3000"

@@ -56,7 +56,10 @@ interface StreamEventSource {
   stream: () => void
 }
 
+export type StreamActivity = 'connected' | 'thinking'
+
 interface StreamRequestCallbacks {
+  onActivity?: (activity: StreamActivity) => void
   onUpdate: (type: 'reasoning' | 'content', chunk: string) => void
   onComplete: (info: { requestId?: string; finishReason?: string }) => void
   onError: (error: string, errorCode?: string, requestId?: string) => void
@@ -138,6 +141,13 @@ export function createStreamRequestController(
     let completed = false
     let requestId: string | undefined
     let finishReason: string | undefined
+    let activity: StreamActivity | undefined
+
+    const reportActivity = (next: StreamActivity) => {
+      if (activity === next || activity === 'thinking') return
+      activity = next
+      callbacks.onActivity?.(next)
+    }
 
     const isCurrent = () =>
       generation === requestGeneration && source === nextSource
@@ -159,6 +169,7 @@ export function createStreamRequestController(
       if (!isCurrent() || completed) return
       const id = event.headers?.['x-oneapi-request-id']?.[0]
       if (id && /^[A-Za-z0-9_-]{1,128}$/u.test(id)) requestId = id
+      reportActivity('connected')
     })
 
     const handleMessage = (event: StreamEvent) => {
@@ -168,7 +179,9 @@ export function createStreamRequestController(
         if (native) {
           const result = native.parse(event.type, data)
           if (!result) return
-          if ('update' in result) {
+          if ('activity' in result) {
+            reportActivity(result.activity)
+          } else if ('update' in result) {
             callbacks.onUpdate(result.update.type, result.update.chunk)
           } else if ('error' in result) {
             handleError(result.error.errorMessage, result.error.errorCode)
@@ -295,8 +308,10 @@ export function createPlaygroundStream(
       payload: ChatCompletionRequest,
       onUpdate: StreamRequestCallbacks['onUpdate'],
       onComplete: StreamRequestCallbacks['onComplete'],
-      onError: StreamRequestCallbacks['onError']
-    ) => controller.send(payload, { onUpdate, onComplete, onError }),
+      onError: StreamRequestCallbacks['onError'],
+      onActivity?: StreamRequestCallbacks['onActivity']
+    ) =>
+      controller.send(payload, { onUpdate, onComplete, onError, onActivity }),
     stopStream: controller.stop,
     dispose: controller.dispose,
   }

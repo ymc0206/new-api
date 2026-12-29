@@ -1,11 +1,12 @@
 package model
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"math/rand"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -67,10 +68,19 @@ func InitChannelCache() {
 	for group := range groups {
 		newGroup2model2channels[group] = make(map[string][]int)
 	}
+	enabledChannels := make([]*Channel, 0, len(channels))
 	for _, channel := range channels {
-		if channel.Status != common.ChannelStatusEnabled {
-			continue // skip disabled channels
+		if channel.Status == common.ChannelStatusEnabled {
+			enabledChannels = append(enabledChannels, channel)
 		}
+	}
+	// Sort enabled channels once by descending priority so every (group, model)
+	// bucket is populated in descending priority order without per-bucket sorts.
+	slices.SortFunc(enabledChannels, func(a, b *Channel) int {
+		return cmp.Compare(b.GetPriority(), a.GetPriority())
+	})
+	for _, channel := range enabledChannels {
+		models := channel.GetModels()
 		for group := range strings.SplitSeq(channel.Group, ",") {
 			// Channels and abilities are read in two queries without a shared
 			// snapshot, and a channel write updates the two tables separately.
@@ -83,19 +93,9 @@ func InitChannelCache() {
 				model2channels = make(map[string][]int)
 				newGroup2model2channels[group] = model2channels
 			}
-			for _, model := range channel.GetModels() {
+			for _, model := range models {
 				model2channels[model] = append(model2channels[model], channel.Id)
 			}
-		}
-	}
-
-	// sort by priority
-	for group, model2channels := range newGroup2model2channels {
-		for model, channels := range model2channels {
-			sort.Slice(channels, func(i, j int) bool {
-				return newChannelId2channel[channels[i]].GetPriority() > newChannelId2channel[channels[j]].GetPriority()
-			})
-			newGroup2model2channels[group][model] = channels
 		}
 	}
 
@@ -227,7 +227,7 @@ func LoadSatisfiedChannelSelectionSnapshotWithFilters(group string, modelName st
 	for _, channelID := range channelIDs {
 		channel, ok := channelsIDM[channelID]
 		if !ok {
-			return nil, fmt.Errorf("数据库一致性错误，渠道# %d 不存在，请联系管理员修复", channelID)
+			return nil, fmt.Errorf("database consistency error: channel #%d does not exist, please contact the administrator", channelID)
 		}
 		channels = append(channels, channel)
 	}
@@ -357,7 +357,7 @@ func GetRandomSatisfiedChannelWithFilter(group string, model string, retry int, 
 
 func GetRandomSatisfiedChannelWithConstraints(group string, model string, retry int, filters []dto.ChannelFilter) (*Channel, error) {
 	if !common.MemoryCacheEnabled {
-		return GetChannelWithConstraints(group, model, retry, filters)
+		return GetChannelWithConstraints(group, model, max(retry, 0), filters)
 	}
 	snapshot, err := LoadSatisfiedChannelSelectionSnapshotWithFilters(group, model, filters)
 	if err != nil {
@@ -373,34 +373,31 @@ func selectRandomChannelByPriority(channels []*Channel, retry int) (*Channel, er
 	if len(channels) == 1 {
 		return channels[0], nil
 	}
-	uniquePriorities := make(map[int]bool)
-	for _, channel := range channels {
-		uniquePriorities[int(channel.GetPriority())] = true
-	}
-	var sortedUniquePriorities []int
-	for priority := range uniquePriorities {
-		sortedUniquePriorities = append(sortedUniquePriorities, priority)
-	}
-	sort.Sort(sort.Reverse(sort.IntSlice(sortedUniquePriorities)))
-
-	if retry >= len(uniquePriorities) {
-		retry = len(uniquePriorities) - 1
-	}
-	targetPriority := int64(sortedUniquePriorities[retry])
-
-	// get the priority for the given retry number
-	var targetChannels []*Channel
-	for _, channel := range channels {
-		if channel.GetPriority() == targetPriority {
-			targetChannels = append(targetChannels, channel)
+	// Filters keep the cache order. Database snapshots and stale buckets can
+	// be unordered, so sort a private copy only when an inversion is found.
+	retry = max(retry, 0)
+	start, end, band := 0, len(channels), 0
+	for i := 1; i < len(channels); i++ {
+		priority := channels[i].GetPriority()
+		previous := channels[i-1].GetPriority()
+		if priority > previous {
+			ordered := slices.Clone(channels)
+			slices.SortStableFunc(ordered, func(a, b *Channel) int {
+				return cmp.Compare(b.GetPriority(), a.GetPriority())
+			})
+			return selectRandomChannelByPriority(ordered, retry)
+		}
+		if priority == previous || end != len(channels) {
+			continue
+		}
+		if band == retry {
+			end = i
+		} else {
+			start = i
+			band++
 		}
 	}
-
-	if len(targetChannels) == 0 {
-		return nil, errors.New(fmt.Sprintf("no channel found, priority: %d", targetPriority))
-	}
-
-	return PickWeightedChannel(targetChannels)
+	return PickWeightedChannel(channels[start:end])
 }
 
 // PickWeightedChannel selects among channels at the same priority. A set

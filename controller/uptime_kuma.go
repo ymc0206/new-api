@@ -16,6 +16,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
+	"github.com/QuantumNous/new-api/pkg/qqbot"
 	"github.com/QuantumNous/new-api/setting/console_setting"
 
 	"github.com/gin-gonic/gin"
@@ -629,6 +630,37 @@ func getSiteRequestStatus(c *gin.Context) {
 	stats, err := defaultSiteRequestStatsLoader.load(c.Request.Context(), perfmetrics.QueryRecentRequestStatus)
 	if err != nil {
 		common.SysError("failed to load recent relay request statistics: " + err.Error())
+	}
+	if c.Query("view") == "qqbot" {
+		if err != nil {
+			c.JSON(http.StatusOK, gin.H{"success": false})
+			return
+		}
+		// Project before serialization. No counts, raw samples or timestamps
+		// cross into the bot, even for groups with very little traffic.
+		if modelName, names := qqbot.SelectedStatusGroups(c.Request.Context()); len(names) > 0 {
+			groups := make(map[string]perfmetrics.AvailabilitySummary, len(names))
+			for _, name := range names {
+				groups[name] = stats.ByGroup[name].ModelAvailability(modelName)
+			}
+			c.JSON(http.StatusOK, gin.H{"success": true, "groups": groups})
+			return
+		}
+		if group, names := qqbot.SelectedStatusModels(c.Request.Context()); len(names) > 0 {
+			selected := stats.ByGroup[group]
+			models := make(map[string]perfmetrics.AvailabilitySummary, len(names))
+			for _, name := range names {
+				models[name] = selected.ModelAvailability(name)
+			}
+			c.JSON(http.StatusOK, gin.H{"success": true, "groups": gin.H{group: selected.AvailabilitySummary()}, "models": models})
+			return
+		}
+		groups := make(map[string]perfmetrics.AvailabilitySummary, len(stats.ByGroup))
+		for name, group := range stats.ByGroup {
+			groups[name] = group.AvailabilitySummary()
+		}
+		c.JSON(http.StatusOK, gin.H{"success": true, "overall": stats.AvailabilitySummary(), "groups": groups})
+		return
 	}
 	groups := make([]UptimeGroupResult, 0, len(stats.ByGroup))
 	byGroup := make(map[string]siteRequestWindows, len(stats.ByGroup))

@@ -17,12 +17,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type { ChatCompletionRequest } from '../../playground/types'
-import { AnimationSourceError } from '../types'
+import { AnimationSourceError, MissingSceneEntryError } from '../types'
+import { SCENE_ENTRY } from './animation-prompts'
 
 export type RecoveryProgress = {
   filename: string
   attempt: number
   resuming: boolean
+  lowerReasoning?: true
 }
 
 export class FileInterruption extends Error {
@@ -35,8 +37,17 @@ export class FileInterruption extends Error {
   }
 }
 
-// Only raise the ceiling for model families known to support long responses.
-// Keep the previous limit for aliases, legacy models and compatibility gateways.
+const adaptiveClaude =
+  /^claude-(?:(?:opus|sonnet|mythos|fable)-5|haiku-5-5|opus-4-[678]|sonnet-4-6)(?:[-_:]|$)/iu
+
+function claudeModelName(model: string) {
+  return (model.trim().split('/').pop() ?? '')
+    .replace(/^anthropic[.:]/iu, '')
+    .replaceAll('.', '-')
+}
+
+// Keep per-file requests bounded so adaptive thinking cannot consume a very
+// large response budget before returning any usable animation code.
 export function animationOutputLimit(model: string, protocol: string) {
   const name = model.trim().split('/').pop() ?? ''
   if (
@@ -45,13 +56,19 @@ export function animationOutputLimit(model: string, protocol: string) {
   ) {
     return 32768
   }
-  if (
-    protocol === 'messages' &&
-    /^(?:anthropic[.:])?claude-(?:(?:opus|sonnet)-[45]|mythos|fable)(?:[-_.:]|$)/iu.test(
-      name
-    )
-  ) {
-    return 32000
+  if (protocol === 'messages') {
+    // Adaptive thinking consumes the same output budget as visible code.
+    // https://platform.claude.com/docs/en/about-claude/models/overview
+    const claude = claudeModelName(model)
+    if (adaptiveClaude.test(claude)) {
+      return 16_384
+    }
+    // Legacy thinking budgets are derived from max_tokens.
+    if (
+      /^claude-(?:(?:opus|sonnet)-4|mythos|fable)(?:[-_:]|$)/iu.test(claude)
+    ) {
+      return 32_000
+    }
   }
   return 8192
 }
@@ -70,13 +87,42 @@ function waitForRetry(delay: number, signal: AbortSignal) {
   })
 }
 
+// All supported entry points require a function body or an arrow. Do not
+// echo a plain-text answer back as assistant code on automatic or manual retry.
+export function hasAnimationSource(source: string) {
+  return /[({]|=>/u.test(source)
+}
+
+// Keep the cached storyboard and all assistant code byte-for-byte identical.
+// Only the final instruction changes, including when continuing a partial file.
+function recoveryRequest(request: ChatCompletionRequest, compact: boolean) {
+  const last = request.messages.at(-1)
+  if (last?.role !== 'user' || typeof last.content !== 'string') return request
+  const instruction = compact
+    ? 'The last request exhausted its entire output budget without producing code. Start coding immediately. Use the simplest complete implementation of the chosen design, with only the indispensable helpers. Avoid alternative designs, long comments and optional embellishments.'
+    : 'Start coding immediately. Aim for a compact implementation in about 100 concise lines. Use procedural loops and shared helpers instead of repeated literals. Finish all required blocks before adding details.'
+  return {
+    ...request,
+    reasoning_effort: 'low',
+    messages: [
+      ...request.messages.slice(0, -1),
+      {
+        ...last,
+        content: `${last.content}\n${instruction} Keep the requested file format, timing, renderer, motion and sound cues.`,
+      },
+    ],
+  }
+}
+
 // A single budget for the project, regardless of how many scenes it has.
 export class FileRecovery {
   private attempts = 0
 
   constructor(
     private readonly signal: AbortSignal,
-    private readonly onRecovery?: (progress: RecoveryProgress) => void
+    private readonly onRecovery?: (progress: RecoveryProgress) => void,
+    private readonly protocol?: string,
+    private lowerReasoning = false
   ) {}
 
   async write<T>(
@@ -86,21 +132,87 @@ export class FileRecovery {
     parse: (source: string) => T
   ): Promise<T> {
     let prefix = ''
-    let request = payload
+    let compact = false
+    let request = this.lowerReasoning
+      ? recoveryRequest(payload, false)
+      : payload
+    let correction: ChatCompletionRequest | undefined
     while (true) {
       this.signal.throwIfAborted()
+      let source = ''
       try {
-        const source = await send(request, prefix)
+        source = await send(request, prefix)
         this.signal.throwIfAborted()
         return parse(source)
       } catch (error) {
         this.signal.throwIfAborted()
         if (!this.onRecovery || this.attempts >= 2) throw error
-        if (error instanceof FileInterruption) {
+        if (source && !hasAnimationSource(source)) {
+          if (correction) throw error
+          correction = {
+            ...payload,
+            messages: [
+              ...payload.messages,
+              {
+                role: 'user',
+                content: `Write ${filename} again. The previous answer contained no JavaScript. Follow the storyboard and required file format exactly. Return only the complete JavaScript file.`,
+              },
+            ],
+          }
+        } else if (error instanceof MissingSceneEntryError) {
+          if (correction) throw error
+          prefix = ''
+          correction = {
+            ...payload,
+            messages: [
+              ...payload.messages,
+              { role: 'assistant', content: source },
+              {
+                role: 'user',
+                content: `Correct ${filename}. ${error.message} Return the complete corrected file starting with ${SCENE_ENTRY} { and close the function. Preserve the drawing code, timing and project renderer. No imports, exports or Markdown.`,
+              },
+            ],
+          }
+        } else if (error instanceof FileInterruption) {
+          if (error.limit) {
+            const noNewCode = error.partial.trim() === prefix.trim()
+            const adaptive =
+              this.protocol === 'messages' &&
+              adaptiveClaude.test(claudeModelName(request.model))
+            const effort = request.reasoning_effort ?? ''
+            if (
+              adaptive &&
+              ['medium', 'high', 'xhigh', 'max'].includes(effort)
+            ) {
+              this.lowerReasoning = true
+            } else if (noNewCode) {
+              // A previous file can already have lowered effort for this one.
+              // Never spend a retry on an identical empty response.
+              if (
+                !adaptive ||
+                !['low', 'minimal'].includes(effort) ||
+                compact
+              ) {
+                throw error
+              }
+              this.lowerReasoning = true
+              compact = true
+            }
+          }
           prefix = error.partial
         } else if (prefix && error instanceof AnimationSourceError) {
           // An invalid splice must never reach the sandbox. Rebuild just this file.
           prefix = ''
+          correction = {
+            ...payload,
+            messages: [
+              ...payload.messages,
+              {
+                role: 'user',
+                content: `The continuation of ${filename} was invalid. Regenerate the complete file from the beginning. Keep the timing, renderer and key visuals. Reuse the shared helpers, replace repeated code with loops, and close all blocks before adding optional details.`,
+              },
+            ],
+          }
         } else {
           throw error
         }
@@ -109,16 +221,17 @@ export class FileRecovery {
           filename,
           attempt: this.attempts,
           resuming: !!prefix,
+          ...(this.lowerReasoning ? { lowerReasoning: true } : {}),
         })
         if (error instanceof FileInterruption && !error.limit) {
           await waitForRetry(1000 * this.attempts, this.signal)
         }
-        request = payload
+        request = correction ?? payload
         if (prefix) {
           request = {
-            ...payload,
+            ...request,
             messages: [
-              ...payload.messages,
+              ...request.messages,
               { role: 'assistant', content: prefix },
               {
                 role: 'user',
@@ -127,6 +240,7 @@ export class FileRecovery {
             ],
           }
         }
+        if (this.lowerReasoning) request = recoveryRequest(request, compact)
       }
     }
   }

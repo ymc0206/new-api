@@ -23,6 +23,8 @@ import { gsapEnabled } from './animation-libraries'
 const direction = `You are a skilled animation director and creative coder. Turn the user's description into an original animation. Follow the requested subject, visual style, medium, mood, pacing, transitions, orientation, and duration. Do not assume a motion-graphics portfolio style or any other aesthetic unless the user asks for it.
 
 On revision, preserve existing design, timing and sound unless asked to change them. Return only the requested JavaScript file without markdown or explanation. Use synchronous top-level functions. The studio handles module wiring. Do not write imports, exports or wrappers.
+- Make one concise design decision, then write the requested file immediately. Do not enumerate alternatives, narrate internal deliberation, or simulate repeated review passes. Spend reasoning on the concrete implementation and reserve the response for complete, runnable code.
+- Work only on this file. Reuse shared helpers and use procedural loops for repeated shapes or motifs. Complete all required code before adding optional details. The studio runs the animation and handles visual review separately.
 - Keep loops and memory bounded so frames can render smoothly. Do not use browser globals, network access, timers, storage, external assets, unlisted libraries, DOM APIs, eval, Function, imports, or dynamic code loading.
 - Do not include copyrighted characters, logos, brand marks, or copied signature artwork. Do not add a watermark or text about being AI-generated.`
 
@@ -31,7 +33,7 @@ const rendererGuidance = {
 - Match the user's requested aesthetic. Use any suitable visual technique that can be drawn with Canvas 2D, including illustration, typography, diagrams, abstract forms, pixel art, texture, particles, or simulated depth.`,
   svg: `- For "svg", return SVG inner markup as a string from renderScene (ctx is null). The studio supplies an SVG root with viewBox 0 0 width height. Use native paths, shapes, text, gradients and groups. No images, foreignObject, external references, scripts, CSS/SMIL animation or event attributes.`,
   webgl2: `- For "webgl2", ctx is the WebGL2RenderingContext. Draw into it synchronously. Cache geometry, programs and uniforms on renderScene, use GLSL ES 3.00, check shader compilation, and set the viewport. Use physical movement, perspective and lighting that suit the subject. Avoid per-frame allocations.
-- If using Three.js, THREE is preloaded in the worker. Create one shared THREE.WebGLRenderer({canvas:ctx.canvas,context:ctx}) on first draw. Reuse it across scenes, use setSize(width,height,false), cache meshes, and call renderer.render(scene,camera) synchronously. No addons or loaders.`,
+- If using Three.js, THREE is preloaded in the worker. Use THREE directly, without declaring it or reading it from window. Create one shared THREE.WebGLRenderer({canvas:ctx.canvas,context:ctx}) on first draw. Reuse it across scenes, use setSize(width,height,false), cache meshes, and call renderer.render(scene,camera) synchronously. No addons or loaders.`,
 }
 
 const visuals = `Animation function:
@@ -48,7 +50,7 @@ Output the specification first. The very first line must be a // video-spec: com
 Use renderer "2d", "svg" or "webgl2", audio (boolean) and 1-24 scenes with start in seconds and a concise title in the user's language, at most 80 characters. Begin at 0, strictly increase start times, keep them before the end. Plan continuous scenes with purposeful transitions. Share their timing between motion and sound.
 Treat each explicitly timed phase in the brief as a separate storyboard entry, even for a continuous camera move or seamless loop. Use the exact requested boundaries. Give each phase a specific visual title. Keep movement, camera and lighting continuous across these boundaries using absolute time and shared helpers. For loops match the final motion to the opening.
 When no timing is specified, plan scenes around meaningful visual changes. Use a single entry only for one uninterrupted action without distinct phases. Each scene is a separate request.
-Keep this first file short. Give each scene one line of direction covering action, transition and sound cues. Define function createShared() returning a palette, timing constants and only the helpers actually reused across scenes. Leave all scene-specific implementations to their own files. Every scene and the score receive this same object as shared. Avoid mutable frame state. Every scene must support direct seeking.
+Keep this first file short. Give each scene one line of direction covering action, transition and sound cues. Define function createShared() returning a palette, timing constants and only the helpers actually reused across scenes. Leave all scene-specific implementations to their own files. Every scene and the score receive this same object as shared. Avoid mutable frame state. Every scene must support direct seeking. Document the signatures and return types of public helpers next to their definitions. Return every shared member the scenes will need.
 Video specification:
 - Follow any duration, frame rate, resolution, or orientation requested by the user. If omitted, choose values that suit the idea and its pacing.
 - durationSeconds must be from 1 through 120 seconds, with at most two decimal places.
@@ -66,8 +68,15 @@ The project renderer is fixed to "${renderer}" for every scene. Use the shared d
 ${rendererGuidance[renderer]}`
 }
 
+export const SCENE_ENTRY =
+  'function renderScene(ctx, time, width, height, shared, localTime, sceneDuration)'
+
 const SCENE_SYSTEM_PROMPT = `${direction}
-Write ONLY the requested scene file. Define function renderScene(ctx, time, width, height, shared, localTime, sceneDuration). time is absolute film time in seconds, localTime starts at zero for this scene, sceneDuration is its length in seconds. Use the supplied shared object returned by createShared(). Access its members via shared only. Other files' private helpers are unavailable. Respect the visual direction and match the planned transitions on both sides. No spec header, audio or other scenes.
+The storyboard and shared code already settle the creative direction. Treat the brief as reference for this shot. Do not brainstorm alternatives, redesign the film, or simulate repeated review passes. Focus reasoning on concrete implementation issues in this shot, then write the code directly.
+Write ONLY the requested scene file. Start with this exact top-level declaration and implement the full scene inside it:
+${SCENE_ENTRY} {
+The studio calls this synchronous function once per frame. Close its body before adding any top-level helpers. Do not return a bare function body, a factory or a renderFrame file.
+time is absolute film time in seconds, localTime starts at zero for this scene, sceneDuration is its length in seconds. Use the supplied shared object returned by createShared(). Access its members via shared only. Other files' private helpers are unavailable. Verify every shared property and call against the actual createShared() return value, including types and argument order. Implement missing helpers locally. Check the first, middle and final frame of this scene for invalid indices and undefined values. Never rely on an earlier frame having run. Respect the visual direction and match the planned transitions on both sides. No spec header, audio or other scenes.
 ${visuals}`
 
 const REVIEW_SYSTEM_PROMPT = `${direction}

@@ -34,6 +34,7 @@ import { Dialog } from '@/components/dialog'
 import { MultiSelect } from '@/components/multi-select'
 import { Button } from '@/components/ui/button'
 import { ComboboxInput } from '@/components/ui/combobox-input'
+import { FormField } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { toIntlLocale } from '@/i18n/languages'
@@ -42,6 +43,7 @@ import { formatNumber } from '@/lib/format'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { SettingsSwitchField } from '../components/settings-form-layout'
 import {
   managedQQGroups,
   qqGroupIDs,
@@ -62,17 +64,20 @@ export function QQBotGroupFields(props: {
   const { t, i18n } = useTranslation()
   const form = useFormContext<QQBotFormValues>()
   const userID = useAuthStore((state) => state.auth.user?.id)
-  const [appID, groups, remarks, notify, admission, managed] = useWatch({
-    control: form.control,
-    name: [
-      'app_id',
-      'groups',
-      'group_remarks',
-      'notify_groups',
-      'admission_groups',
-      'managed_groups',
-    ],
-  })
+  const [appID, groups, remarks, notify, admission, managed, source, model] =
+    useWatch({
+      control: form.control,
+      name: [
+        'app_id',
+        'groups',
+        'group_remarks',
+        'notify_groups',
+        'admission_groups',
+        'managed_groups',
+        'chat_source',
+        'chat_model',
+      ],
+    })
   const [draft, setDraft] = useState<{
     ids: string[]
     remarks: Record<string, string>
@@ -237,6 +242,9 @@ export function QQBotGroupFields(props: {
   const allowedOptions = groupOptions.filter((option) =>
     allowed.has(option.value)
   )
+  const admissionGroups = qqGroupIDs(admission).filter((id) => allowed.has(id))
+  const canUseAI =
+    admissionGroups.length > 0 && source !== 'disabled' && !!model.trim()
   const fields = [
     {
       name: 'groups',
@@ -249,7 +257,7 @@ export function QQBotGroupFields(props: {
     },
     {
       name: 'notify_groups',
-      label: t('Channel notification QQ groups'),
+      label: t('QQ notification groups'),
       options: allowedOptions,
       selected: qqGroupIDs(notify).filter((id) => allowed.has(id)),
       description: t(
@@ -260,9 +268,9 @@ export function QQBotGroupFields(props: {
       name: 'admission_groups',
       label: t('QQ groups with automatic admission'),
       options: allowedOptions,
-      selected: qqGroupIDs(admission).filter((id) => allowed.has(id)),
+      selected: admissionGroups,
       description: t(
-        'Make the bot a group admin, subscribe to GROUP_JOIN_REQUEST and set the only review question to 网站用户名. Any active username is accepted without verifying ownership.'
+        'Make the bot a group admin and subscribe to GROUP_JOIN_REQUEST. Use 网站用户名 or 站点用户名 as the only question. Accept a username or a matching email and user ID. This does not verify ownership.'
       ),
     },
   ] as const
@@ -335,6 +343,29 @@ export function QQBotGroupFields(props: {
           </div>
         ))}
       </div>
+      <FormField
+        control={form.control}
+        name='ai_admission_enabled'
+        render={({ field }) => (
+          <SettingsSwitchField
+            controlId='qq-bot-ai-admission'
+            checked={canUseAI && field.value}
+            disabled={submitting || !canUseAI}
+            onCheckedChange={field.onChange}
+            className='border-t pt-4 pb-0'
+            label={t('AI-assisted admission')}
+            description={
+              canUseAI
+                ? t(
+                    'After masking recognized account details, the bot may send unmatched answers to the model provider for a fee. The server checks the account locally.'
+                  )
+                : t(
+                    'Select a group for automatic admission and configure a model in AI Chat first.'
+                  )
+            }
+          />
+        )}
+      />
       <Dialog
         open={open}
         onOpenChange={(next) => {

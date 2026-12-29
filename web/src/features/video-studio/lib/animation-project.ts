@@ -70,6 +70,7 @@ export function animationProgramFromProject(
 
 export function animationProject(program: AnimationProgram): {
   worker: string | string[]
+  sceneLines?: { first: number; last: number }[]
   sources: { path: string; code: string; title?: string }[]
 } {
   if (!program.files) {
@@ -132,11 +133,17 @@ function composeAudio(note, duration) {
 }`
   // The opaque iframe cannot resolve filesystem imports. Link the same
   // entry points as private scopes only when building its offline Worker.
-  const worker = modules.flatMap(({ entry, binding, code }) => [
-    `const ${binding} = (() => {`,
-    code,
-    `return ${entry}; })();`,
-  ])
+  const worker: string[] = []
+  const sceneLines = []
+  let line = 1
+  for (const { entry, binding, code } of modules) {
+    worker.push(`const ${binding} = (() => {`, code, `return ${entry}; })();`)
+    // One wrapper line on either side of each file in the worker.
+    const first = line + 1
+    const last = first + (code.match(/\r\n|[\r\n\u2028\u2029]/gu)?.length ?? 0)
+    if (entry === 'renderScene') sceneLines.push({ first, last })
+    line = last + 2
+  }
   worker.push(main)
 
   const imports = modules.map(({ entry, binding, path }) => {
@@ -155,5 +162,5 @@ function composeAudio(note, duration) {
       code: `${module.code}\n\nexport { ${module.entry} }\n`,
     })),
   ]
-  return { worker, sources }
+  return { worker, sources, sceneLines }
 }

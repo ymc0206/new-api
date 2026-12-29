@@ -50,6 +50,17 @@ export class AnimationFileStream {
         ) + next
       )
     }
+    // A continuation can repeat just the end of the cut line. Skip an
+    // exact, substantial overlap and still validate the assembled file.
+    for (
+      let length = Math.min(this.lastLine.length - 1, next.length, 512);
+      length >= 24;
+      length--
+    ) {
+      if (this.prefix.endsWith(next.slice(0, length))) {
+        return this.prefix + next.slice(length)
+      }
+    }
     return this.prefix + this.output
   }
 

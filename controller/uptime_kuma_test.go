@@ -474,6 +474,42 @@ func TestRequestStatsLoaderCachesForUptimeTTL(t *testing.T) {
 	assert.Equal(t, int32(2), calls.Load())
 }
 
+func TestQQBotStatusOmitsVolumeAndPerRequestSamples(t *testing.T) {
+	now := time.Now()
+	window := perfmetrics.RequestWindowStats{HasData: true, RequestCount: 12345, SuccessCount: 10000, FailureCount: 2345, SuccessRate: 81.00445}
+	defaultSiteRequestStatsLoader.mu.Lock()
+	previous := defaultSiteRequestStatsLoader.entry
+	defaultSiteRequestStatsLoader.entry = requestStatsCacheEntry{
+		expiresAt: now.Add(time.Hour),
+		stats: perfmetrics.RecentRequestStats{ThirtyMinutes: window, ByGroup: map[string]perfmetrics.RecentRequestStats{
+			"example": {ThirtyMinutes: window, Samples: []perfmetrics.RequestSample{
+				{Time: now.Unix() - 20, Success: true},
+				{Time: now.Unix() - 25, Success: false},
+				{Time: now.Unix() - 80, Success: true, LatencyMs: 10000},
+				{Time: now.Unix() - 140, Success: true},
+			}},
+		}},
+	}
+	defaultSiteRequestStatsLoader.mu.Unlock()
+	t.Cleanup(func() {
+		defaultSiteRequestStatsLoader.mu.Lock()
+		defaultSiteRequestStatsLoader.entry = previous
+		defaultSiteRequestStatsLoader.mu.Unlock()
+	})
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/uptime/status?source=requests&view=qqbot", nil)
+	GetUptimeKumaStatus(c)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var minutes [30]int
+	expected, err := common.Marshal(gin.H{"success": true,
+		"overall": gin.H{"has_data": true, "success_rate": 81, "minutes": minutes},
+		"groups":  gin.H{"example": gin.H{"has_data": true, "success_rate": 81, "minutes": minutes}},
+	})
+	require.NoError(t, err)
+	assert.JSONEq(t, string(expected), rec.Body.String())
+}
+
 func TestSiteRequestStatusIgnoresProbesAndKeepsIdleGroupsUnknown(t *testing.T) {
 	settings := console_setting.GetConsoleSetting()
 	previousGroups := settings.UptimeKumaGroups

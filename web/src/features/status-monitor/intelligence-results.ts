@@ -41,6 +41,7 @@ export function buildIntelligenceCards(
   groupOrder: string[] = []
 ): {
   cards: IntelligenceCardData[]
+  overviewCards: IntelligenceCardData[]
   groupCounts: Map<string, number>
 } {
   const cards: IntelligenceCardData[] = []
@@ -158,5 +159,13 @@ export function buildIntelligenceCards(
     return true
   })
   const orderedGroups = [...groupCounts].sort(([a], [b]) => compareGroups(a, b))
-  return { cards: latestCards, groupCounts: new Map(orderedGroups) }
+  // Select the newest cards across groups before arranging them in tab order.
+  const overviewCards = latestCards
+    .slice(0, 20)
+    .sort((a, b) => compareGroups(a.group, b.group))
+  return {
+    cards: latestCards,
+    overviewCards,
+    groupCounts: new Map(orderedGroups),
+  }
 }

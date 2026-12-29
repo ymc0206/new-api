@@ -2,182 +2,211 @@ package qqbot
 
 import (
 	"bytes"
-	_ "embed"
 	"image"
 	"image/color"
 	"image/draw"
 	"image/png"
-	"math"
 	"strconv"
-	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/i18n"
+	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	"golang.org/x/image/font"
-	"golang.org/x/image/font/opentype"
-	"golang.org/x/image/math/fixed"
 )
 
-// Noto Sans SC, ASCII and common Chinese characters (SIL OFL, see fonts/OFL.txt).
-//
-//go:embed fonts/NotoSansSC-subset.ttf
-var cardFontBytes []byte
-
-var cardFont = sync.OnceValues(func() (*opentype.Font, error) {
-	return opentype.Parse(cardFontBytes)
-})
-
-var (
-	cardInk   = color.RGBA{25, 53, 50, 255}
-	cardMuted = color.RGBA{102, 122, 125, 255}
-	cardLine  = color.RGBA{226, 233, 231, 255}
-	cardGreen = color.RGBA{36, 163, 144, 255}
-	cardGold  = color.RGBA{246, 187, 64, 255}
-	cardRed   = color.RGBA{218, 100, 84, 255}
-)
-
-func renderStatusCard(now time.Time, rows []statusGroup) ([]byte, error) {
-	f, err := cardFont()
+func renderStatusCard(now time.Time, rows []statusGroup, group *statusGroup, model string) ([]byte, error) {
+	faces, err := newCardFacesWithSizes([4]float64{39, 33, 29, 22})
 	if err != nil {
 		return nil, err
 	}
-	// Faces hold mutable glyph buffers and must not be shared between jobs.
-	var faces [3]font.Face
-	for i, size := range []float64{36, 28, 20} {
-		face, err := opentype.NewFace(f, &opentype.FaceOptions{Size: size, DPI: 72})
-		if err != nil {
-			return nil, err
-		}
-		defer face.Close()
-		faces[i] = face
+	defer faces.close()
+	const left, top = 44, 154
+	width, rowHeight := 1640, 96
+	title, nameKey, legendX := botText(i18n.MsgQQBotChannelStatusHeading), i18n.MsgQQBotGroupName, 358
+	if group != nil {
+		rowHeight = 86
+		title, nameKey, legendX = group.name, i18n.MsgQQBotModelName, 826
+	} else if model != "" {
+		title, legendX, rowHeight = cardLabel(faces.heading, model, 640), 826, 86
 	}
-	title, body, small := faces[0], faces[1], faces[2]
-
-	const width, padding, rowHeight = 1280, 52, 112
-	active := 0
-	for _, row := range rows {
-		if row.stats.HasData {
-			active++
-		}
-	}
-	height := 134 + active*rowHeight + 28
-	if inactive := len(rows) - active; inactive > 0 {
-		height += 66 + ((inactive+1)/2)*86
-	}
+	const timeline, rateRight, cacheRight = 398, 1038, 1236
+	badge := width - 98
+	height := top + rowHeight*len(rows) + 16
 	img := image.NewRGBA(image.Rect(0, 0, width, height))
-	draw.Draw(img, img.Bounds(), image.NewUniform(color.RGBA{255, 253, 248, 255}), image.Point{}, draw.Src)
-	text := func(face font.Face, x, y int, ink color.RGBA, s string) {
-		d := font.Drawer{Dst: img, Src: image.NewUniform(ink), Face: face, Dot: fixed.P(x, y)}
-		d.DrawString(s)
+	draw.Draw(img, img.Bounds(), image.NewUniform(cardWhite), image.Point{}, draw.Src)
+	canvas := cardCanvas{img}
+	drawStatusIcon(img, left, 24)
+	if group == nil {
+		canvas.label(faces.heading, left+73, 65, cardInk, title, true)
+	} else {
+		name := cardLabel(faces.heading, title, 524)
+		canvas.label(faces.heading, left+73, 49, cardInk, name, true)
+		canvas.label(faces.small, left+73, 82, cardMuted, group.detail, false)
+		canvas.statusBadge(faces.small, left+73+font.MeasureString(faces.heading, name).Ceil()+75, 39, *group)
 	}
-	right := func(face font.Face, x, y int, ink color.RGBA, s string) {
-		text(face, x-font.MeasureString(face, s).Ceil(), y, ink, s)
-	}
-	text(title, padding, 68, cardInk, botText(i18n.MsgQQBotChannelStatusHeading))
-	right(small, width-padding, 57, cardMuted, now.In(time.FixedZone("CST", 8*3600)).Format("2006-01-02 15:04:05")+"  UTC+8")
-	if active > 0 {
-		text(small, padding, 110, cardMuted, botText(i18n.MsgQQBotStatusRecent)+"  →")
-		for _, legend := range []struct {
-			x     int
-			label string
-			ink   color.RGBA
-		}{
-			{875, i18n.MsgQQBotStatusSuccess, cardGreen}, {980, i18n.MsgQQBotStatusSlow, cardGold}, {1155, i18n.MsgQQBotStatusFailure, cardRed},
-		} {
-			roundBar(img, legend.x, 91, 10, 20, legend.ink)
-			text(small, legend.x+18, 109, cardMuted, botText(legend.label))
+	draw.Draw(img, image.Rect(legendX-42, 34, legendX-40, 68), image.NewUniform(cardRule), image.Point{}, draw.Src)
+	canvas.statusLegend(faces.small, legendX, 59)
+	stamp := now.In(time.FixedZone("CST", 8*3600)).Format("01-02 15:04") + "  UTC+8"
+	canvas.label(faces.small, width-left-font.MeasureString(faces.small, stamp).Ceil(), 59, cardMuted, stamp, false)
+
+	cardPanel(img, image.Rect(20, 100, width-20, top), color.RGBA{241, 245, 253, 255}, 12)
+	canvas.label(faces.small, left, 135, cardMuted, botText(nameKey), false)
+	canvas.label(faces.small, timeline, 135, cardMuted, botText(i18n.MsgQQBotStatusRecent), false)
+	latency := botText(i18n.MsgQQBotStatusGroupLatency)
+	canvas.label(faces.small, 1440-font.MeasureString(faces.small, latency).Ceil(), 135, cardMuted, latency, false)
+	rateLabel := botText(i18n.MsgQQBotStatusRateColumn)
+	cacheLabel := botText(i18n.MsgQQBotStatusCacheColumn)
+	stateLabel := botText(i18n.MsgQQBotStatusStateColumn)
+	canvas.label(faces.small, rateRight-font.MeasureString(faces.small, rateLabel).Ceil(), 135, cardMuted, rateLabel, false)
+	canvas.label(faces.small, cacheRight-font.MeasureString(faces.small, cacheLabel).Ceil(), 135, cardMuted, cacheLabel, false)
+	canvas.label(faces.small, badge-font.MeasureString(faces.small, stateLabel).Ceil()/2, 135, cardMuted, stateLabel, false)
+
+	for i, row := range rows {
+		y := top + i*rowHeight
+		center := y + rowHeight/2
+		if i > 0 {
+			draw.Draw(img, image.Rect(left, y, width-left, y+2), image.NewUniform(cardRule), image.Point{}, draw.Src)
 		}
-	}
-	draw.Draw(img, image.Rect(padding, 133, width-padding, 135), image.NewUniform(cardLine), image.Point{}, draw.Src)
-	y := 135
-	for _, row := range rows {
-		if !row.stats.HasData {
-			continue
+		base := y + 43
+		if row.detail == "" {
+			base = center + 11
 		}
-		text(body, padding, y+50, cardInk, cardLabel(body, row.name, 342))
-		text(small, padding, y+84, cardMuted, cardLabel(small, row.detail, 342))
-		drawRequestHistory(img, 420, y+41, 548, 32, row.samples)
-		rate := row.stats.SuccessRate
-		right(body, 1100, y+50, cardInk, strconv.FormatFloat(rate, 'f', 1, 64)+"%")
-		right(small, 1100, y+84, cardMuted, botText(i18n.MsgQQBotStatusRequests, map[string]any{"Count": row.stats.RequestCount}))
-		label, ink := i18n.MsgQQBotStatusNormal, cardGreen
-		if rate < 95 {
-			label, ink = i18n.MsgQQBotStatusAbnormal, cardRed
-		} else if rate < 99 {
-			label, ink = i18n.MsgQQBotStatusUnstable, cardGold
+		canvas.label(faces.body, left, base, cardInk, cardLabel(faces.body, row.name, timeline-left-22), true)
+		canvas.label(faces.body, 1440-font.MeasureString(faces.body, row.latency).Ceil(), center+12, cardMuted, row.latency, false)
+		if row.detail != "" {
+			canvas.label(faces.small, left, y+75, cardMuted, cardLabel(faces.small, row.detail, timeline-left-22), false)
 		}
-		roundBar(img, 1145, y+50, 14, 14, ink)
-		text(small, 1172, y+65, cardInk, botText(label))
-		y += rowHeight
-	}
-	if active < len(rows) {
-		if active > 0 {
-			draw.Draw(img, image.Rect(padding, y, width-padding, y+2), image.NewUniform(cardLine), image.Point{}, draw.Src)
-		}
-		roundBar(img, padding, y+29, 14, 14, cardMuted)
-		text(body, padding+26, y+46, cardMuted, botText(i18n.MsgQQBotNoChannelSamples))
-		y += 66
-		i := 0
-		for _, row := range rows {
-			if row.stats.HasData {
-				continue
-			}
-			x, top := padding+i%2*604, y+i/2*86
-			text(body, x, top+31, cardInk, cardLabel(body, row.name, 555))
-			text(small, x, top+62, cardMuted, cardLabel(small, row.detail, 555))
-			i++
-		}
+		drawStatusMinutes(img, row.stats.Minutes, timeline, center-16, 16, 4, 34)
+		rate := row.availability()
+		canvas.label(faces.emphasis, rateRight-font.MeasureString(faces.emphasis, rate).Ceil(), center+13, cardInk, rate, true)
+		cache := formatCacheRate(row.cache)
+		canvas.label(faces.body, cacheRight-font.MeasureString(faces.body, cache).Ceil(), center+12, cardMuted, cache, false)
+		canvas.statusBadge(faces.small, badge, center+1, row)
 	}
 	var buf bytes.Buffer
 	err = png.Encode(&buf, img)
 	return buf.Bytes(), err
 }
 
-func cardLabel(face font.Face, s string, width int) string {
-	if font.MeasureString(face, s).Ceil() <= width {
-		return s
+func (row statusGroup) availability() string {
+	if !row.stats.HasData {
+		return "—"
 	}
-	left := fixed.I(width) - font.MeasureString(face, "…")
-	for i, r := range s {
-		advance, _ := face.GlyphAdvance(r)
-		left -= advance
-		if left < 0 {
-			return s[:i] + "…"
-		}
-	}
-	return s
+	return strconv.FormatFloat(row.stats.SuccessRate, 'f', 1, 64) + "%"
 }
 
-func roundBar(img *image.RGBA, x, y, w, h int, ink color.RGBA) {
-	r := min(w, h) / 2
-	fill := image.NewUniform(ink)
-	for i := range h {
-		d := max(0, r-min(i, h-1-i))
-		inset := r - int(math.Round(math.Sqrt(float64(r*r)-math.Pow(float64(d)-0.5, 2))))
-		draw.Draw(img, image.Rect(x+inset, y+i, x+w-inset, y+i+1), fill, image.Point{}, draw.Src)
+func drawStatusIcon(img *image.RGBA, left, top int) {
+	cardPanel(img, image.Rect(left, top, left+54, top+54), cardBlue, 15)
+	for i, h := range []int{14, 26, 34, 20} {
+		x := left + 12 + i*8
+		roundBar(img, x, top+27-h/2, 6, h, cardWhite)
 	}
 }
 
-func drawRequestHistory(img *image.RGBA, x, y, w, h int, samples []statusSample) {
-	roundBar(img, x, y, w, h, cardLine)
-	if len(samples) == 0 {
-		return
+func (canvas cardCanvas) statusLegend(face font.Face, x, y int) {
+	for _, item := range []struct {
+		ink color.RGBA
+		key string
+	}{
+		{cardGreen, i18n.MsgQQBotStatusSuccess},
+		{cardGold, i18n.MsgQQBotStatusSlow},
+		{cardRed, i18n.MsgQQBotStatusFailure},
+		{cardLine, i18n.MsgQQBotStatusIdle},
+	} {
+		label := botText(item.key)
+		cardPanel(canvas.RGBA, image.Rect(x, y-16, x+15, y-1), item.ink, 4)
+		canvas.label(face, x+25, y, cardMuted, label, false)
+		x += 62 + font.MeasureString(face, label).Ceil()
 	}
-	// The public monitor returns one entry per request, oldest first.
-	for i, s := range samples {
-		ink := cardGreen
-		if s.Status == 0 {
+}
+
+func drawStatusMinutes(img *image.RGBA, minutes [30]uint8, left, top, step, gap, height int) {
+	for j, state := range minutes {
+		ink := cardLine
+		switch state {
+		case perfmetrics.MinuteFailed:
 			ink = cardRed
-		} else if s.Ping >= 10000 {
+		case perfmetrics.MinuteSlow:
 			ink = cardGold
+		case perfmetrics.MinuteSuccess:
+			ink = cardGreen
 		}
-		start, end := x+i*w/len(samples), x+(i+1)*w/len(samples)
-		for col := start; col < end; col++ {
-			for row := y; row < y+h; row++ {
-				if img.RGBAAt(col, row) == cardLine {
-					img.SetRGBA(col, row, ink)
-				}
-			}
-		}
+		x := left + j*step
+		cardPanel(img, image.Rect(x, top, x+step-gap, top+height), ink, 4)
 	}
+}
+
+func (canvas cardCanvas) statusBadge(face font.Face, x, y int, row statusGroup) {
+	key, accent := i18n.MsgQQBotStatusNormal, cardGreen
+	if !row.stats.HasData {
+		key, accent = i18n.MsgQQBotStatusIdle, cardLine
+	} else if row.stats.SuccessRate < 95 {
+		key, accent = i18n.MsgQQBotStatusAbnormal, cardRed
+	} else if row.stats.SuccessRate < 99 {
+		key, accent = i18n.MsgQQBotStatusUnstable, cardGold
+	}
+	bg, ink := cardAccent(accent)
+	if !row.stats.HasData {
+		bg, ink = cardRule, cardMuted
+	}
+	label := botText(key)
+	cardPanel(canvas.RGBA, image.Rect(x-50, y-22, x+50, y+22), bg, 14)
+	canvas.label(face, x-font.MeasureString(face, label).Ceil()/2, y+8, ink, label, true)
+}
+
+func renderGroupStatusCard(now time.Time, row statusGroup, latency string) ([]byte, error) {
+	faces, err := newCardFacesWithSizes([4]float64{51, 39, 26, 23})
+	if err != nil {
+		return nil, err
+	}
+	defer faces.close()
+	const left, right = 48, cardWidth - 48
+	img := image.NewRGBA(image.Rect(0, 0, cardWidth, 452))
+	draw.Draw(img, img.Bounds(), image.NewUniform(cardWhite), image.Point{}, draw.Src)
+	canvas := cardCanvas{img}
+	drawStatusIcon(img, left, 38)
+	name := cardLabel(faces.emphasis, row.name, 512)
+	nameY := 64
+	if row.detail == "" {
+		nameY = 79
+	}
+	canvas.label(faces.emphasis, 124, nameY, cardInk, name, true)
+	canvas.statusBadge(faces.small, 124+font.MeasureString(faces.emphasis, name).Ceil()+74, nameY-14, row)
+	canvas.label(faces.small, 124, 101, cardMuted, cardLabel(faces.small, row.detail, right-124), false)
+	local := now.In(time.FixedZone("CST", 8*3600))
+	stamp := local.Format("01-02 15:04") + "  UTC+8"
+	canvas.label(faces.small, right-font.MeasureString(faces.small, stamp).Ceil(), 64, cardMuted, stamp, false)
+
+	cardPanel(img, image.Rect(left, 130, right, 274), color.RGBA{241, 245, 253, 255}, 20)
+	for i, metric := range []struct{ key, value string }{
+		{i18n.MsgQQBotStatusGroupRate, row.availability()},
+		{i18n.MsgQQBotStatusCacheColumn, formatCacheRate(row.cache)},
+		{i18n.MsgQQBotStatusGroupLatency, latency},
+	} {
+		const col = (right - left) / 3
+		start := left + i*col
+		if i > 0 {
+			draw.Draw(img, image.Rect(start-1, 161, start+1, 243), image.NewUniform(color.RGBA{218, 226, 243, 255}), image.Point{}, draw.Src)
+		}
+		label := botText(metric.key)
+		center := start + col/2
+		canvas.label(faces.body, center-font.MeasureString(faces.body, label).Ceil()/2, 178, cardMuted, label, false)
+		face := faces.heading
+		if font.MeasureString(face, metric.value).Ceil() > col-32 {
+			face = faces.emphasis
+		}
+		canvas.label(face, center-font.MeasureString(face, metric.value).Ceil()/2, 244, cardInk, metric.value, true)
+	}
+	canvas.label(faces.body, left, 328, cardInk, botText(i18n.MsgQQBotStatusRecent), true)
+	canvas.statusLegend(faces.small, 554, 326)
+	drawStatusMinutes(img, row.stats.Minutes, left, 353, 33, 6, 38)
+	for i := range 4 {
+		tick := local.Add(time.Duration(i*10-30) * time.Minute).Format("15:04")
+		x := left + (right-left)*i/3
+		w := font.MeasureString(faces.small, tick).Ceil()
+		canvas.label(faces.small, max(left, min(x-w/2, right-w)), 427, cardMuted, tick, false)
+	}
+	var buf bytes.Buffer
+	err = png.Encode(&buf, img)
+	return buf.Bytes(), err
 }

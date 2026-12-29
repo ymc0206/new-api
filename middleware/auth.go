@@ -707,18 +707,10 @@ func TokenAuth() func(c *gin.Context) {
 
 		userCache.WriteContext(c)
 
-		userGroup, err := resolveTokenUsingGroup(token, userCache.Group)
+		userGroup, err := ResolveTokenUsingGroup(token, userCache.Group)
 		if err != nil {
 			abortTokenAuthMessage(c, http.StatusForbidden, err.Error())
 			return
-		}
-		if selection, ok := c.Request.Context().Value(qqBotGroupKey{}).(qqBotGroupSelection); ok {
-			token, err = restrictQQBotTokenGroup(token, userCache.Group, selection, c.FullPath())
-			if err != nil {
-				abortTokenAuthMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgDistributorGroupAccessDenied))
-				return
-			}
-			userGroup = token.Group
 		}
 		common.SetContextKey(c, constant.ContextKeyUsingGroup, userGroup)
 
@@ -730,7 +722,8 @@ func TokenAuth() func(c *gin.Context) {
 	}
 }
 
-func resolveTokenUsingGroup(token *model.Token, userGroup string) (string, error) {
+// ResolveTokenUsingGroup validates the effective key routes and returns the initial gateway group.
+func ResolveTokenUsingGroup(token *model.Token, userGroup string) (string, error) {
 	if token == nil {
 		return "", fmt.Errorf("token is nil")
 	}

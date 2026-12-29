@@ -320,6 +320,79 @@ func TestGetBillingHistoryUsesStripeCreditedQuota(t *testing.T) {
 	require.Equal(t, 2750, items[0].Quota)
 }
 
+func TestGetBillingHistoryLegacyManualCredits(t *testing.T) {
+	userID, _ := setupBillingHistoryTest(t)
+	originalRate := common.QuotaPerUnit
+	common.QuotaPerUnit = 1000
+	t.Cleanup(func() { common.QuotaPerUnit = originalRate })
+	for _, tc := range []struct {
+		trade, method string
+		amount        int64
+		quota         int
+		units         string
+	}{
+		{"ref_legacy_creem", PaymentMethodCreem, 1500, 1500, "1.5"},
+		{"ref_legacy_stripe", PaymentMethodStripe, 2, 2500, "2.5"},
+		{"USR1NOlegacy", PaymentMethodCreem, 2, 2000, "2"},
+	} {
+		order := TopUp{UserId: userID, TradeNo: tc.trade, PaymentMethod: tc.method, Amount: tc.amount, Money: 2.5, Status: common.TopUpStatusPending}
+		require.NoError(t, DB.Create(&order).Error)
+		require.NoError(t, ManualCompleteTopUp(tc.trade, "127.0.0.1"))
+		items, _, _, totals, err := GetBillingHistoryWithTypeStats(BillingHistoryFilter{
+			UserId: userID, Types: []string{BillingTypeOnlineTopup}, Reference: tc.trade,
+			PageInfo: &common.PageInfo{Page: 1, PageSize: 10},
+		})
+		require.NoError(t, err)
+		require.Len(t, items, 1)
+		assert.Equal(t, tc.quota, items[0].Quota)
+		assert.EqualValues(t, tc.quota, totals[BillingTypeOnlineTopup])
+		assert.Equal(t, tc.units, lotteryTopUpRechargeAmount(order).String())
+	}
+}
+
+func TestGetBillingHistoryAndRefundHonorCheckoutSnapshot(t *testing.T) {
+	userID, _ := setupBillingHistoryTest(t)
+	originalRate := common.QuotaPerUnit
+	common.QuotaPerUnit = 1000000
+	t.Cleanup(func() { common.QuotaPerUnit = originalRate })
+
+	for _, order := range []TopUp{
+		{PaymentProvider: PaymentProviderStripe, Money: 1.5, CheckoutMoney: new(2.25)},
+		{PaymentProvider: PaymentProviderEpay, Money: 2.25, FractionalUnits: new(1.5)},
+	} {
+		order.UserId = userID
+		order.TradeNo = "snapshot-" + order.PaymentProvider
+		order.Status = common.TopUpStatusSuccess
+		order.CreditQuota = new(750000)
+		require.NoError(t, DB.Create(&order).Error)
+		items, _, _, totals, err := GetBillingHistoryWithTypeStats(BillingHistoryFilter{
+			UserId: userID, Types: []string{BillingTypeOnlineTopup}, Reference: order.TradeNo,
+			PageInfo: &common.PageInfo{Page: 1, PageSize: 10},
+		})
+		require.NoError(t, err)
+		require.Len(t, items, 1)
+		assert.Equal(t, 750000, items[0].Quota)
+		assert.Equal(t, 2.25, items[0].Money)
+		assert.EqualValues(t, 750000, totals[BillingTypeOnlineTopup])
+		first, err := isFirstSuccessfulPaidTopUpTx(DB, userID)
+		require.NoError(t, err)
+		assert.False(t, first)
+		assert.Equal(t, "1.5", lotteryTopUpRechargeAmount(order).String())
+
+		require.NoError(t, DB.Model(&User{}).Where("id = ?", userID).Update("quota", 750100).Error)
+		_, err = StartTopUpRefund(order.Id)
+		require.NoError(t, err)
+		require.NoError(t, ConfirmTopUpRefund(order.Id))
+		require.NoError(t, CompleteTopUpRefund(order.Id, 99))
+		require.NoError(t, CompleteTopUpRefund(order.Id, 99))
+		assert.Equal(t, 100, getUserQuotaFromDB(t, userID))
+		var adjustment BillingTransaction
+		require.NoError(t, DB.Where("reference = ?", order.TradeNo).First(&adjustment).Error)
+		assert.Equal(t, -750000, adjustment.Quota)
+		assert.Equal(t, -2.25, adjustment.Money)
+	}
+}
+
 func TestCalculateTopUpCreditedQuotaByProvider(t *testing.T) {
 	originalQuotaPerUnit := common.QuotaPerUnit
 	common.QuotaPerUnit = 1000

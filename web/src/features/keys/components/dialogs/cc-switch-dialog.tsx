@@ -73,8 +73,10 @@ import { DEFAULT_SYSTEM_NAME } from '@/lib/constants'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { normalizeSystemLogo } from '@/lib/system-branding'
 import { cn } from '@/lib/utils'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { getApiKeyModels } from '../../api'
+import { parseApiKeyGroupRouteConfig } from '../../lib/api-key-form'
 import {
   buildCCSwitchURL,
   CC_SWITCH_APP_CONFIGS,
@@ -143,7 +145,11 @@ interface Props {
   onOpenChange: (open: boolean) => void
   token: Pick<
     ApiKey,
-    'id' | 'unlimited_quota' | 'allow_user_quota_query'
+    | 'id'
+    | 'unlimited_quota'
+    | 'allow_user_quota_query'
+    | 'group'
+    | 'group_route_config'
   > | null
   tokenKey: string
 }
@@ -158,6 +164,24 @@ const appOptions = (
     icon: <Icon className='size-4 shrink-0' strokeWidth={1.8} aria-hidden />,
   }
 })
+
+function groupProviderName(siteTitle: string, group: string): string {
+  const site = [...siteTitle]
+  const label = [...group]
+  // Leave room for the group suffix, which often distinguishes similar routes.
+  const nameBudget = 24 - ' · '.length
+  const siteLimit = Math.max(9, nameBudget - label.length)
+  const prefix =
+    site.length > siteLimit
+      ? `${site.slice(0, siteLimit - 1).join('')}…`
+      : siteTitle
+  const groupLimit = nameBudget - Math.min(siteLimit, site.length)
+  const suffix =
+    label.length > groupLimit
+      ? `${label.slice(0, groupLimit - 4).join('')}…${label.slice(-3).join('')}`
+      : group
+  return `${prefix} · ${suffix}`
+}
 
 export function CCSwitchDialog(props: Props) {
   const { t, i18n } = useTranslation()
@@ -193,10 +217,24 @@ export function CCSwitchDialog(props: Props) {
   const [codexOptions, setCodexOptions] = useState<
     Map<string, CodexModelOptions>
   >(new Map())
-  const [useCatalog, setUseCatalog] = useState(true)
+  const [useCatalog, setUseCatalog] = useState(false)
   const [customName, setCustomName] = useState<string | null>(null)
   const siteTitle = status?.system_name?.trim() || DEFAULT_SYSTEM_NAME
-  const defaultName = `${siteTitle} ${isMagpie ? 'Magpie' : CC_SWITCH_APP_CONFIGS[app].label}`
+  const userGroup = useAuthStore((state) => state.auth.user?.group)
+  const routeConfig = props.token?.group_route_config
+  const primaryGroup = useMemo(
+    () =>
+      parseApiKeyGroupRouteConfig(routeConfig).find(
+        (route) => route.enabled !== false
+      )?.group,
+    [routeConfig]
+  )
+  const group =
+    primaryGroup?.trim() || props.token?.group?.trim() || userGroup?.trim()
+  const appLabel = isMagpie ? 'Magpie' : CC_SWITCH_APP_CONFIGS[app].label
+  const defaultName = group
+    ? groupProviderName(siteTitle, group)
+    : `${siteTitle} ${appLabel}`
   const name = customName ?? defaultName
   const [models, setModels] = useState<Record<string, string>>({})
   const [selectedEndpoint, setSelectedEndpoint] = useState<string | null>(null)
@@ -280,7 +318,7 @@ export function CCSwitchDialog(props: Props) {
       setBackupAddresses([])
       setAgyOptions(new Map())
       setCodexOptions(new Map())
-      setUseCatalog(true)
+      setUseCatalog(false)
       setApp('claude')
       setTool(IMPORT_TOOLS[0])
       setExcluded(new Set())
@@ -368,7 +406,7 @@ export function CCSwitchDialog(props: Props) {
     const appVal = val as CCSwitchAppType
     setAgyOptions(new Map())
     setCodexOptions(new Map())
-    setUseCatalog(true)
+    setUseCatalog(false)
     setApp(appVal)
     setSelectedApiFormat(null)
     setAdditionalModels([])
@@ -439,7 +477,7 @@ export function CCSwitchDialog(props: Props) {
             setTool(nextTool)
             setAgyOptions(new Map())
             setCodexOptions(new Map())
-            setUseCatalog(true)
+            setUseCatalog(false)
             setSelectedApiFormat(null)
             setAdditionalModels([])
             setExcluded(new Set())

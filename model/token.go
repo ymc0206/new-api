@@ -25,6 +25,10 @@ type Token struct {
 	AccessedTime       int64          `json:"accessed_time" gorm:"bigint"`
 	ExpiredTime        int64          `json:"expired_time" gorm:"bigint;default:-1"` // -1 means never expired
 	RemainQuota        int            `json:"remain_quota" gorm:"default:0"`
+	QuotaLimit         int            `json:"quota_limit" gorm:"default:0"`
+	QuotaResetPeriod   string         `json:"quota_reset_period" gorm:"type:varchar(16);default:'never'"`
+	QuotaNextResetAt   int64          `json:"quota_next_reset_at" gorm:"bigint;default:0"`
+	QuotaResetAt       int64          `json:"-" gorm:"bigint;default:0"`
 	UnlimitedQuota     bool           `json:"unlimited_quota"`
 	ModelLimitsEnabled bool           `json:"model_limits_enabled"`
 	ModelLimits        string         `json:"model_limits" gorm:"type:text"`
@@ -287,7 +291,15 @@ func GetAllUserTokens(userId int, startIdx int, num int) ([]*Token, error) {
 	var tokens []*Token
 	var err error
 	err = userManagedTokens(DB).Where("user_id = ?", userId).Order("id desc").Limit(num).Offset(startIdx).Find(&tokens).Error
-	return tokens, err
+	if err != nil {
+		return nil, err
+	}
+	for _, token := range tokens {
+		if err := token.refreshQuotaIfDue(); err != nil {
+			return nil, err
+		}
+	}
+	return tokens, nil
 }
 
 // sanitizeLikePattern 校验并清洗用户输入的 LIKE 搜索模式。
@@ -394,6 +406,11 @@ func SearchUserTokens(userId int, keyword string, token string, offset int, limi
 		common.SysError(common.LogText("failed to search tokens: %s", err.Error()))
 		return nil, 0, common.NewMessage("Failed to search tokens")
 	}
+	for _, item := range tokens {
+		if err := item.refreshQuotaIfDue(); err != nil {
+			return nil, 0, err
+		}
+	}
 	return tokens, total, nil
 }
 
@@ -430,7 +447,10 @@ func ValidateUserToken(key string) (token *Token, err error) {
 		if !token.UnlimitedQuota && token.RemainQuota <= 0 {
 			if !common.RedisEnabled {
 				token.Status = common.TokenStatusExhausted
-				err := token.SelectUpdate()
+				// A concurrent rollover or owner edit may already have restored
+				// the allowance or disabled the key.
+				err := DB.Model(&Token{}).Where("id = ? AND status = ? AND unlimited_quota = ? AND remain_quota <= 0",
+					token.Id, common.TokenStatusEnabled, false).Update("status", common.TokenStatusExhausted).Error
 				if err != nil {
 					common.SysLog(common.LogText("failed to update token status%s", err.Error()))
 				}
@@ -457,6 +477,9 @@ func GetTokenByIds(id int, userId int) (*Token, error) {
 	token := Token{Id: id, UserId: userId}
 	var err error = nil
 	err = userManagedTokens(DB).First(&token, "id = ? and user_id = ?", id, userId).Error
+	if err == nil {
+		err = token.refreshQuotaIfDue()
+	}
 	return &token, err
 }
 
@@ -467,6 +490,9 @@ func GetTokenById(id int) (*Token, error) {
 	token := Token{Id: id}
 	var err error = nil
 	err = DB.First(&token, "id = ?", id).Error
+	if err == nil {
+		err = token.refreshQuotaIfDue()
+	}
 	return &token, err
 }
 
@@ -476,6 +502,9 @@ func GetTokenByKey(key string, fromDB bool) (token *Token, err error) {
 		// Try Redis first
 		token, err := cacheGetTokenByKey(key)
 		if err == nil {
+			if err := token.refreshQuotaIfDue(); err != nil {
+				return nil, ErrDatabase
+			}
 			return token, nil
 		}
 		// Don't return error - fall through to DB
@@ -496,6 +525,9 @@ func GetTokenByKey(key string, fromDB bool) (token *Token, err error) {
 		}
 		return token, nil
 	}
+	if err := token.refreshQuotaIfDue(); err != nil {
+		return nil, ErrDatabase
+	}
 	if common.RedisEnabled {
 		// 用数据库快照初始化或修复元数据，Lua 保留正在使用的额度计数。
 		// 初始化失败不影响本次读取。
@@ -513,14 +545,44 @@ func (token *Token) Insert() error {
 }
 
 // Update Make sure your token's fields is completed, because this will update non-zero values
-func (token *Token) Update() (err error) {
-	// 写库前失效缓存并设置 fence，防止并发读者把过期快照重新写回缓存。
+func (token *Token) Update() error {
+	return token.updateFields(false, "status", "remain_quota", "unlimited_quota", "quota_limit", "quota_reset_at", "quota_reset_period", "quota_next_reset_at")
+}
+
+// UpdateConfiguration leaves live counters and status alone during unrelated edits.
+func (token *Token) UpdateConfiguration(previous Token) error {
+	var fields []string
+	refill := token.QuotaResetAt != previous.QuotaResetAt || token.UnlimitedQuota != previous.UnlimitedQuota || token.RemainQuota != previous.RemainQuota
+	if refill {
+		fields = append(fields, "remain_quota", "unlimited_quota", "quota_limit", "quota_reset_at")
+	}
+	if token.QuotaResetPeriod != previous.QuotaResetPeriod || token.QuotaNextResetAt != previous.QuotaNextResetAt {
+		fields = append(fields, "quota_reset_period", "quota_next_reset_at")
+	}
+	restore := refill && (token.UnlimitedQuota || token.RemainQuota > 0) && previous.Status == common.TokenStatusExhausted &&
+		(token.ExpiredTime == -1 || token.ExpiredTime > common.GetTimestamp())
+	if restore {
+		token.Status = common.TokenStatusEnabled
+		fields = append(fields, "status")
+	}
+	return token.updateFields(restore, fields...)
+}
+
+func (token *Token) updateFields(restore bool, fields ...string) error {
 	if cacheErr := invalidateTokenCacheForMutation(token.Key); cacheErr != nil {
 		common.SysLog(common.LogText("failed to invalidate token cache before update: %s", cacheErr.Error()))
 	}
-	return DB.Model(token).Select("name", "status", "expired_time", "remain_quota", "unlimited_quota",
-		"model_limits_enabled", "model_limits", "allow_ips", "group", "cross_group_retry", "group_route_config", "group_route_sticky", "auto_groups", "routing_template_id",
-		"allow_user_quota_query").Updates(token).Error
+	fields = append(fields, "name", "expired_time", "model_limits_enabled", "model_limits", "allow_ips", "group", "cross_group_retry", "group_route_config", "group_route_sticky", "auto_groups", "routing_template_id", "allow_user_quota_query")
+	db := DB.Model(token).Where("user_id = ?", token.UserId)
+	if restore {
+		// Never reactivate a key disabled concurrently by the owner.
+		db = db.Where("status = ?", common.TokenStatusExhausted)
+	}
+	result := db.Select(fields).Updates(token)
+	if restore && result.Error == nil && result.RowsAffected == 0 {
+		return common.NewMessage("The selected API key is unavailable.")
+	}
+	return result.Error
 }
 
 func (token *Token) UpdateGroupRouteConfig() (err error) {
@@ -595,18 +657,17 @@ func IncreaseTokenQuota(tokenId int, key string, quota int) (err error) {
 		addNewRecord(BatchUpdateTypeTokenQuota, tokenId, quota)
 		return nil
 	}
-	return increaseTokenQuota(tokenId, quota)
+	return increaseTokenQuota(DB, tokenId, quota)
 }
 
-func increaseTokenQuota(id int, quota int) (err error) {
-	err = DB.Model(&Token{}).Where("id = ?", id).Updates(
+func increaseTokenQuota(db *gorm.DB, id, quota int) error {
+	return db.Model(&Token{}).Where("id = ?", id).Updates(
 		map[string]any{
 			"remain_quota":  gorm.Expr("remain_quota + ?", quota),
 			"used_quota":    gorm.Expr("used_quota - ?", quota),
 			"accessed_time": common.GetTimestamp(),
 		},
 	).Error
-	return err
 }
 
 func DecreaseTokenQuota(id int, key string, quota int) (err error) {

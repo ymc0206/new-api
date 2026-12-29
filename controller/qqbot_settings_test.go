@@ -86,6 +86,8 @@ func TestQQBotSettingsSaveAndApply(t *testing.T) {
 	require.True(t, result.Success)
 	assert.NotContains(t, got.Body.String(), "site_url")
 	assert.False(t, result.Data.Enabled)
+	assert.Equal(t, "low", result.Data.ChatReasoningEffort)
+	assert.False(t, result.Data.AIAdmissionEnabled)
 	assert.Equal(t, qqbot.WebhookPath, result.Data.CallbackPath)
 
 	discoveryRequest := httptest.NewRecorder()
@@ -156,7 +158,7 @@ func TestQQBotSettingsSaveAndApply(t *testing.T) {
 	input.Revision = result.Data.Revision
 
 	previousGroups := setting.UserUsableGroups2JSONString()
-	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Default","vip":"VIP"}`))
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Default","vip":"VIP","auto":"Auto"}`))
 	t.Cleanup(func() { require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(previousGroups)) })
 	previousCache := common.MemoryCacheEnabled
 	common.MemoryCacheEnabled = false
@@ -166,7 +168,7 @@ func TestQQBotSettingsSaveAndApply(t *testing.T) {
 		UserId: user.Id, Key: "qbotfixtureinternalkey", Name: "Bot key",
 		Status: common.TokenStatusEnabled, ExpiredTime: -1, RemainQuota: 100_000,
 		GroupRouteConfig:   `[{"group":"default","priority":2,"cooldown_seconds":1},{"group":"vip","priority":1,"cooldown_seconds":1}]`,
-		ModelLimitsEnabled: true, ModelLimits: "available-text",
+		ModelLimitsEnabled: true, ModelLimits: "available-text,shared-text,default-text,outside-text",
 	}
 	unlimitedKey := key
 	unlimitedKey.Key = "qbotfixtureunlimitedkey"
@@ -178,63 +180,106 @@ func TestQQBotSettingsSaveAndApply(t *testing.T) {
 	channel := model.Channel{Type: constant.ChannelTypeOpenAI, Key: "fixture", Name: "Fixture", Status: common.ChannelStatusEnabled}
 	require.NoError(t, model.DB.Create(&channel).Error)
 	require.NoError(t, model.DB.Create([]model.Ability{
+		{Group: "default", Model: "default-text", ChannelId: channel.Id, Enabled: true},
+		{Group: "default", Model: "shared-text", ChannelId: channel.Id, Enabled: true},
+		{Group: "vip", Model: "shared-text", ChannelId: channel.Id, Enabled: true},
+		{Group: "outside", Model: "outside-text", ChannelId: channel.Id, Enabled: true},
 		{Group: "vip", Model: "available-text", ChannelId: channel.Id, Enabled: true},
 		{Group: "vip", Model: "excluded-text", ChannelId: channel.Id, Enabled: true},
 	}).Error)
 
-	optionPath := "/settings/chat-options?protocol=chat_completions&group=vip&token_id="
+	optionPath := "/settings/chat-options?protocol=chat_completions&token_id="
 	got = request(http.MethodGet, optionPath+strconv.Itoa(key.Id), nil)
 	require.Equal(t, http.StatusOK, got.Code, got.Body.String())
-	assert.Contains(t, got.Body.String(), "available-text")
-	assert.NotContains(t, got.Body.String(), "excluded-text")
+	var options struct {
+		Data struct {
+			Models []string `json:"models"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(got.Body.Bytes(), &options))
+	assert.Equal(t, []string{"available-text", "default-text", "shared-text"}, options.Data.Models)
+	assert.JSONEq(t, got.Body.String(), request(http.MethodGet, optionPath+strconv.Itoa(key.Id)+"&group=outside", nil).Body.String())
 	assert.NotContains(t, got.Body.String(), key.Key)
-	assert.Equal(t, http.StatusBadRequest, request(http.MethodGet, optionPath+strconv.Itoa(otherKey.Id), nil).Code)
-	assert.Equal(t, http.StatusBadRequest, request(http.MethodGet, optionPath+strconv.Itoa(unlimitedKey.Id), nil).Code)
-	assert.NotContains(t, request(http.MethodGet, strings.Replace(optionPath, "group=vip", "group=outside", 1)+strconv.Itoa(key.Id), nil).Body.String(), "available-text")
+	for _, tc := range []struct {
+		name, group, auto, routes string
+		want                      []string
+	}{
+		{"fixed", "vip", "", "", []string{"available-text", "shared-text"}},
+		{"inherit", "", "", "", []string{"default-text", "shared-text"}},
+		{"auto", "auto", `["vip","outside"]`, "", []string{"available-text", "shared-text"}},
+		{"disabled", "", "", `[{"group":"default","priority":2,"cooldown_seconds":1},{"group":"vip","priority":1,"cooldown_seconds":1,"enabled":false}]`, []string{"default-text", "shared-text"}},
+	} {
+		routed := key
+		routed.Id, routed.Key = 0, "qbotfixture"+tc.name
+		routed.Group, routed.AutoGroups, routed.GroupRouteConfig = tc.group, tc.auto, tc.routes
+		require.NoError(t, model.DB.Create(&routed).Error)
+		got = request(http.MethodGet, optionPath+strconv.Itoa(routed.Id), nil)
+		require.Equal(t, http.StatusOK, got.Code, tc.name)
+		require.NoError(t, common.Unmarshal(got.Body.Bytes(), &options))
+		assert.Equal(t, tc.want, options.Data.Models, tc.name)
+	}
+	got = request(http.MethodGet, optionPath+strconv.Itoa(otherKey.Id), nil)
+	require.Equal(t, http.StatusBadRequest, got.Code)
+	assert.Contains(t, got.Body.String(), "The selected API key is unavailable.")
+	got = request(http.MethodGet, optionPath+strconv.Itoa(unlimitedKey.Id), nil)
+	require.Equal(t, http.StatusBadRequest, got.Code)
+	assert.Contains(t, got.Body.String(), "Set a quota limit for this API key")
+	assert.NotContains(t, got.Body.String(), unlimitedKey.Key)
 
 	input.ChatSource, input.ChatProtocol = qqbot.ChatSourceBuiltin, qqbot.ChatProtocolCompletions
-	input.ChatTokenID, input.ChatGroup, input.ChatModel = unlimitedKey.Id, "vip", "available-text"
+	input.ChatTokenID, input.ChatModel = unlimitedKey.Id, "available-text"
 	assert.Equal(t, http.StatusBadRequest, request(http.MethodPut, "/settings", input).Code)
 	input.ChatTokenID, input.ChatModel = key.Id, "excluded-text"
 	assert.Equal(t, http.StatusBadRequest, request(http.MethodPut, "/settings", input).Code)
+	input.ChatModel = "outside-text"
+	assert.Equal(t, http.StatusBadRequest, request(http.MethodPut, "/settings", input).Code)
 	input.ChatModel = "available-text"
+	for _, effort := range []string{"invalid", "none", "minimal", "xhigh", "max"} {
+		input.ChatReasoningEffort = effort
+		assert.Equal(t, http.StatusBadRequest, request(http.MethodPut, "/settings", input).Code, effort)
+	}
+	input.ChatProtocol, input.ChatReasoningEffort = qqbot.ChatProtocolCompletions, "high"
+	input.AIAdmissionEnabled = true
 	got = request(http.MethodPut, "/settings", input)
 	require.Equal(t, http.StatusOK, got.Code, got.Body.String())
 	require.NoError(t, common.Unmarshal(got.Body.Bytes(), &result))
 	assert.Equal(t, key.Id, result.Data.ChatTokenID)
-	assert.Equal(t, "vip", result.Data.ChatGroup)
+	assert.Equal(t, "high", result.Data.ChatReasoningEffort)
+	assert.True(t, result.Data.AIAdmissionEnabled)
+	assert.NotContains(t, got.Body.String(), "chat_group")
 	assert.NotContains(t, got.Body.String(), key.Key)
 
 	engine.POST("/v1/chat/completions", middleware.TokenAuth(), func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{"group": common.GetContextKeyString(c, constant.ContextKeyUsingGroup)})
+		initial := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
+		selected, group, err := service.CacheGetRandomSatisfiedChannel(&service.RetryParam{
+			Ctx: c, TokenGroup: initial, ModelName: c.Query("model"), RequestPath: c.FullPath(),
+		})
+		require.NoError(t, err)
+		require.NotNil(t, selected)
+		c.JSON(http.StatusOK, gin.H{"group": group})
 	})
-	for _, group := range []string{"", "vip", "outside"} {
-		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	for _, tc := range []struct{ model, header, want string }{
+		{"shared-text", "vip", "default"},
+		{"available-text", "outside", "vip"},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions?model="+tc.model, nil)
 		req.Header.Set("Authorization", "Bearer "+key.Key)
-		req.Header.Set("X-QQ-Bot-Group", "vip")
-		if group != "" {
-			req = req.WithContext(middleware.WithQQBotTokenGroup(req.Context(), key.Id, group))
-		}
+		req.Header.Set("X-QQ-Bot-Group", tc.header)
 		rec := httptest.NewRecorder()
 		engine.ServeHTTP(rec, req)
-		switch group {
-		case "":
-			assert.JSONEq(t, `{"group":"default"}`, rec.Body.String())
-		case "vip":
-			assert.JSONEq(t, `{"group":"vip"}`, rec.Body.String())
-		case "outside":
-			assert.Equal(t, http.StatusForbidden, rec.Code)
-		}
+		require.Equal(t, http.StatusOK, rec.Code)
+		assert.JSONEq(t, `{"group":"`+tc.want+`"}`, rec.Body.String())
 	}
 
 	input.Revision = result.Data.Revision
+	input.AdmissionGroups = ""
 	input.ChatSource, input.ChatBaseURL, input.ChatKey = qqbot.ChatSourceExternal, "https://provider.example/v1", "external-test-key"
 	got = request(http.MethodPut, "/settings", input)
 	require.Equal(t, http.StatusOK, got.Code, got.Body.String())
 	require.NoError(t, common.Unmarshal(got.Body.Bytes(), &result))
 	assert.True(t, result.Data.ChatKeyConfigured)
+	assert.False(t, result.Data.AIAdmissionEnabled)
 	assert.Zero(t, result.Data.ChatTokenID)
-	assert.Empty(t, result.Data.ChatGroup)
 	assert.NotContains(t, got.Body.String(), input.ChatKey)
 
 	changed, before, after := model.UpdateChannelStatusWithTransition(channel.Id, "", common.ChannelStatusAutoDisabled, "fixture outage")

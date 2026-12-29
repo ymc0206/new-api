@@ -202,6 +202,7 @@ func UpdateGroupSettingsAndReferences(optionValues map[string]string, renames ma
 	if err := publishOptionUpdates(optionValues); err != nil {
 		return err
 	}
+	NotifyCatalogChange(SyncTopicOptions)
 	for _, userID := range effects.userIDs {
 		if err := RefreshUserGroupCache(userID); err != nil {
 			common.SysError(fmt.Sprintf("failed to refresh user group cache after group rename for user %d: %v", userID, err))

@@ -130,6 +130,8 @@ export const CODEX_MODEL_DISCOVERY_SETTING = 'api_key_model_discovery = true'
 export const CC_SWITCH_LATEST_RELEASE_URL =
   'https://github.com/farion1231/cc-switch/releases/latest'
 
+// CC Switch renders a row only for remaining or used. With no meaningful
+// usage, show the unlimited key in the account note instead of a zero USD row.
 const CC_SWITCH_USAGE_SCRIPT = `({
   request: {
     url: "{{baseUrl}}/api/usage/token/",
@@ -179,7 +181,13 @@ const CC_SWITCH_USAGE_SCRIPT = `({
         unit: "USD",
         extra: data.name || labels.api_key || "API Key"
       };
-      if (data.unlimited_quota !== true) {
+      if (data.unlimited_quota === true) {
+        keyResult.planName += " ∞";
+        if (results.length && keyResult.used.toFixed(2) === "0.00") {
+          results[0].extra = keyResult.planName + " · " + keyResult.extra;
+          return results;
+        }
+      } else {
         keyResult.remaining = toQuota(data.total_available);
       }
       results.push(keyResult);
@@ -412,7 +420,7 @@ export function buildCCSwitchURL({
   backupAddresses = [],
   agyOptions,
   codexOptions,
-  useCodexCatalog = true,
+  useCodexCatalog = false,
   apiKey,
   serverAddress: rawServerAddress,
   endpoint: rawEndpoint,
@@ -503,10 +511,27 @@ ${catalog}http_headers = { "x-openai-actor-authorization" = "new-api" }
     params.set('config', encodeBase64Utf8(JSON.stringify(config)))
   }
   params.set('homepage', serverAddress)
+  // CC Switch downloads iconUrl without browser cookies and falls back to
+  // its built-in icon if the download fails.
+  params.set('icon', 'newapi')
   if (iconUrl) {
     try {
       const url = new URL(iconUrl, `${serverAddress}/`)
-      if (url.protocol === 'https:' && !url.username && !url.password) {
+      // The static JPEG is the same artwork as /icon and can be cached by the CDN.
+      if (url.href === 'https://yunmian.tech/icon') {
+        url.pathname = '/loading-logo.jpg'
+      }
+      const host = url.hostname.replace(/\.$/, '')
+      if (
+        url.protocol === 'https:' &&
+        !url.username &&
+        !url.password &&
+        !url.port &&
+        host.includes('.') &&
+        !host.endsWith('.localhost') &&
+        !/^\d+\.\d+\.\d+\.\d+$/.test(host) &&
+        url.href.length <= 2048
+      ) {
         params.set('iconUrl', url.href)
       }
     } catch {

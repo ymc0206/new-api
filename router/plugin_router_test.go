@@ -1264,10 +1264,35 @@ func TestWebFallbackDoesNotCacheMissingAPIOrAssets(t *testing.T) {
 			assert.NotContains(t, response.Header().Get("Cache-Control"), "604800")
 		})
 	}
-	page := performPluginRequest(outer, http.MethodGet, "/security")
-	assert.Equal(t, http.StatusOK, page.Code)
-	assert.Equal(t, "dashboard", page.Body.String())
-	assert.Equal(t, "no-cache", page.Header().Get("Cache-Control"))
+	for _, path := range []string{"/", "/?from=bookmark", "/security"} {
+		t.Run(path, func(t *testing.T) {
+			page := performPluginRequest(outer, http.MethodGet, path)
+			assert.Equal(t, http.StatusOK, page.Code)
+			assert.Equal(t, "dashboard", page.Body.String())
+			assert.Equal(t, "no-store", page.Header().Get("Cache-Control"))
+		})
+	}
+}
+
+func TestDashboardCacheEntryPointHeaders(t *testing.T) {
+	outer := gin.New()
+	outer.NoRoute(middleware.Cache(), func(c *gin.Context) { c.Status(http.StatusOK) })
+	for _, tc := range []struct {
+		path string
+		want string
+	}{
+		{"/", "no-store, no-cache, must-revalidate, max-age=0"},
+		{"/?from=bookmark", "no-store, no-cache, must-revalidate, max-age=0"},
+		{"/index.html", "no-store, no-cache, must-revalidate, max-age=0"},
+		{"/index.html?from=bookmark", "no-store, no-cache, must-revalidate, max-age=0"},
+		{"/static/js/index.1234567890.js", "public, max-age=31536000, immutable"},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			res := performPluginRequest(outer, http.MethodGet, tc.path)
+			assert.Equal(t, http.StatusOK, res.Code)
+			assert.Equal(t, tc.want, res.Header().Get("Cache-Control"))
+		})
+	}
 }
 
 func TestSecurityRoutesDisableCachingBeforeAuthentication(t *testing.T) {

@@ -3,6 +3,7 @@ package model
 import (
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/QuantumNous/new-api/common"
 
@@ -40,11 +41,34 @@ type SyncTaskPayload struct {
 	Node string `json:"node"`
 }
 
+var catalogChangeNotifier atomic.Pointer[func(string)]
+
+// SetCatalogChangeNotifier registers a nonblocking wake-up for the public
+// catalog consumer. The callback never receives private settings or prices.
+func SetCatalogChangeNotifier(notify func(string)) {
+	if notify == nil {
+		catalogChangeNotifier.Store(nil)
+		return
+	}
+	catalogChangeNotifier.Store(&notify)
+}
+
+// NotifyCatalogChange also runs after a remote revision is applied locally.
+func NotifyCatalogChange(topic string) {
+	switch topic {
+	case SyncTopicOptions, SyncTopicChannels, SyncTopicModels:
+		if notify := catalogChangeNotifier.Load(); notify != nil {
+			(*notify)(topic)
+		}
+	}
+}
+
 // BumpSyncTopic adds a sync task for topic. Call it after the write to the
 // topic's data has committed. A failed bump is only logged: the periodic full
 // reloads still carry the change to the other nodes. Data that no periodic
 // reload covers bumps with bumpSyncTopic inside its write transaction.
 func BumpSyncTopic(topic string) {
+	NotifyCatalogChange(topic)
 	if err := addSyncTask(DB, topic); err != nil {
 		common.SysError(common.LogText("failed to bump sync topic %s: %v", topic, err))
 	}

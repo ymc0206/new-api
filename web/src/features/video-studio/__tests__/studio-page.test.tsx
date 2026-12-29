@@ -35,6 +35,7 @@ import {
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { buildMessagesPayload } from '../../playground/lib/streaming/stream-utils'
 import { AnimationDetails } from '../components/animation-details'
 import { AnimationGallery, MyAnimations } from '../components/animation-gallery'
 import { VideoStudio } from '../index'
@@ -334,6 +335,7 @@ it('skips an image-only first group when selecting the initial text model', asyn
     expect.objectContaining({ group: 'chat', model: 'custom-chat' }),
     expect.any(Function),
     expect.any(Function),
+    expect.any(Function),
     expect.any(Function)
   )
 })
@@ -347,6 +349,11 @@ it('replaces the sample with the submitted task until its first local frame is r
   await user.click(screen.getByRole('button', { name: 'Generate preview' }))
   expect(screen.getByRole('status')).toHaveTextContent('Planning scenes…')
   expect(screen.getByRole('status')).toHaveTextContent(prompt)
+  expect(
+    playgroundApi.sendStreamRequest.mock.calls[0][0].messages[0].content
+  ).toContain(
+    'Make one concise design decision, then write the requested file immediately.'
+  )
   expect(screen.getByRole('listitem', { current: 'step' })).toHaveTextContent(
     'Storyboard'
   )
@@ -367,6 +374,8 @@ it('replaces the sample with the submitted task until its first local frame is r
   expect(
     await screen.findByText(`${header.length} characters received`)
   ).toBeVisible()
+  expect(screen.getByText('shared.js')).toBeVisible()
+  expect(screen.getByText(header)).toBeVisible()
   expect(screen.queryByText('Thinking...')).not.toBeInTheDocument()
   act(() => {
     update(
@@ -421,6 +430,49 @@ it('replaces the sample with the submitted task until its first local frame is r
   expect(screen.queryByRole('status')).not.toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Download' })).toBeEnabled()
   expect(screen.queryByText(/ECLIPSE/)).not.toBeInTheDocument()
+})
+
+it('shows the current file wait across navigation until Claude sends code and resets for each scene', async () => {
+  const user = userEvent.setup()
+  const plan =
+    '// video-spec: {"width":960,"height":540,"durationSeconds":6,"fps":24,"audio":false,"scenes":[{"start":0,"title":"Dawn"},{"start":3,"title":"Noon"}]}'
+  playgroundApi.sendStreamRequest
+    .mockImplementationOnce(streamCode(plan))
+    .mockResolvedValue(undefined)
+  const { view, studio } = renderStudio()
+  await user.type(screen.getByRole('textbox'), 'Sun')
+  await user.click(screen.getByRole('button', { name: 'Generate preview' }))
+  await screen.findByText('scenes/01.js')
+  expect(screen.queryByText('0 characters received')).not.toBeInTheDocument()
+  expect(screen.getByText('Waiting for a response…')).toBeVisible()
+  const [, write, done, , activity] =
+    playgroundApi.sendStreamRequest.mock.calls[1]
+  act(() => activity('connected'))
+  expect(screen.getByText('Connected. Waiting for code…')).toBeVisible()
+  act(() => activity('thinking'))
+  expect(screen.getByRole('status')).toHaveTextContent('Thinking...')
+  vi.useFakeTimers()
+  try {
+    view.rerender(<div>Gallery</div>)
+    vi.setSystemTime(Date.now() + 692000)
+    view.rerender(studio())
+    expect(screen.getByText(/11m /)).toBeVisible()
+    act(() => write('content', 'function renderScene(ctx){'))
+    await act(async () => vi.advanceTimersByTimeAsync(101))
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Writing animation code…'
+    )
+    expect(screen.queryByText(/11m /)).not.toBeInTheDocument()
+    await act(async () => {
+      write('content', 'ctx.fill()}')
+      done()
+    })
+    expect(screen.getByText('scenes/02.js')).toBeVisible()
+    expect(screen.getByText('Waiting for a response…')).toBeVisible()
+    expect(screen.queryByText(/11m /)).not.toBeInTheDocument()
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it('keeps a long prompt on one line and shows only the two steps for silent animation', async () => {
@@ -537,6 +589,7 @@ it('sends the prompt to the selected text model and uses a sandboxed preview fra
           }),
         ]),
       }),
+      expect.any(Function),
       expect.any(Function),
       expect.any(Function),
       expect.any(Function)
@@ -1279,6 +1332,54 @@ it('offers a model-default retry only after an adaptive thinking rejection and k
   ).toBe('high')
 })
 
+it.each([true, false])(
+  'recovers a missing scene entry according to the automatic recovery setting (%s)',
+  async (auto) => {
+    const user = userEvent.setup()
+    const plan =
+      '// video-spec: {"width":960,"height":540,"durationSeconds":6,"fps":24,"audio":false,"scenes":[{"start":0,"title":"Dawn"}]}'
+    const bad = 'function helper(){return 1}'
+    playgroundApi.sendStreamRequest
+      .mockImplementationOnce(streamCode(plan))
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined)
+    renderStudio()
+    await user.type(screen.getByRole('textbox'), 'Dawn')
+    if (!auto) {
+      await user.click(screen.getByRole('checkbox', { name: /Auto-recover/ }))
+    }
+    await user.click(screen.getByRole('button', { name: 'Generate preview' }))
+    await screen.findByText('scenes/01.js')
+    const [, update, complete] = playgroundApi.sendStreamRequest.mock.calls[1]
+    await act(async () => {
+      update('reasoning', 'private thought')
+      update('content', bad)
+      complete({ requestId: 'req-first', finishReason: 'stop' })
+    })
+    if (auto) {
+      expect(screen.getByRole('status')).toHaveTextContent(
+        'Retrying scenes/01.js (1/2)'
+      )
+    } else {
+      expect(await screen.findByRole('alert')).toHaveTextContent('renderScene')
+      expect(playgroundApi.sendStreamRequest).toHaveBeenCalledTimes(2)
+      await user.click(
+        screen.getByRole('button', { name: /Retry from .*01\.js/ })
+      )
+    }
+    const [retry, add, finish] = playgroundApi.sendStreamRequest.mock.calls[2]
+    expect(retry.messages.at(-2)).toEqual({ role: 'assistant', content: bad })
+    expect(retry.messages.at(-1).content).toContain('renderScene')
+    expect(JSON.stringify(retry)).not.toContain('private thought')
+    await act(async () => {
+      add('content', 'function renderScene(ctx){ctx.fill()}')
+      finish({ finishReason: 'stop' })
+    })
+    await screen.findByRole('button', { name: 'Show generated code' })
+    expect(playgroundApi.sendStreamRequest).toHaveBeenCalledTimes(3)
+  }
+)
+
 it('explains a syntax error and sends only the failed scene for correction on explicit retry', async () => {
   const user = userEvent.setup()
   const plan =
@@ -1313,6 +1414,223 @@ it('explains a syntax error and sends only the failed scene for correction on ex
   expect(JSON.stringify(retry)).not.toMatch(/private thought|first \*\//)
 })
 
+it('recovers an empty first scene after a truncated Claude plan and finishes the score', async () => {
+  const user = userEvent.setup()
+  playgroundApi.getUserModels.mockResolvedValue([
+    { label: 'claude-opus-5-6', value: 'claude-opus-5-6' },
+  ])
+  const plan =
+    '// video-spec: {"width":960,"height":540,"durationSeconds":6,"fps":24,"audio":true,"scenes":[{"start":0,"title":"Dawn"},{"start":3,"title":"Noon"}]}'
+  playgroundApi.sendStreamRequest
+    .mockResolvedValueOnce(undefined)
+    .mockImplementationOnce(streamCode('function createShared(){return {}}'))
+    .mockResolvedValueOnce(undefined)
+    .mockImplementationOnce(streamCode('function renderScene(ctx){ctx.fill()}'))
+    .mockImplementationOnce(
+      streamCode('function renderScene(ctx){ctx.stroke()}')
+    )
+    .mockImplementationOnce(streamCode('function composeAudio(note){}'))
+  renderStudio()
+  await user.type(screen.getByRole('textbox'), 'Sun')
+  await user.click(screen.getByRole('combobox', { name: 'Reasoning level' }))
+  await user.click(await screen.findByRole('option', { name: 'High' }))
+  await user.click(screen.getByRole('button', { name: 'Generate preview' }))
+  const [, write, finish] = playgroundApi.sendStreamRequest.mock.calls[0]
+  await act(async () => {
+    write('content', `${plan}\nfunction createSha`)
+    finish({ finishReason: 'length' })
+  })
+  const [, , stop] = playgroundApi.sendStreamRequest.mock.calls[2]
+  await act(async () => stop({ finishReason: 'length' }))
+  const calls = playgroundApi.sendStreamRequest.mock.calls.map(([payload]) =>
+    buildMessagesPayload(payload)
+  )
+  expect(calls).toHaveLength(6)
+  expect(calls.map((call) => call.output_config?.effort)).toEqual([
+    'high',
+    'low',
+    'low',
+    'low',
+    'low',
+    'low',
+  ])
+  expect(calls[1].messages.at(-1)?.content).toContain('through shared.js')
+  expect(calls[2].messages.at(-1)?.content).toContain('scenes/01.js')
+  expect(calls[3].messages.slice(0, 2)).toEqual(calls[2].messages.slice(0, 2))
+  expect(calls[3].messages.at(-1)?.content).toContain('scenes/01.js')
+  expect(calls[3].messages).not.toEqual(calls[2].messages)
+  expect(calls[4].messages.at(-1)?.content).toContain('scenes/02.js')
+  expect(calls[5].messages.at(-1)?.content).toContain('audio.js')
+  expect(
+    await screen.findByRole('group', { name: 'Video player' })
+  ).toBeVisible()
+})
+
+it('keeps low effort on an explicit retry of an exhausted project without restarting the plan', async () => {
+  const user = userEvent.setup()
+  const plan =
+    '// video-spec: {"width":960,"height":540,"durationSeconds":6,"fps":24,"audio":false,"scenes":[{"start":0,"title":"Dawn"}]}'
+  playgroundApi.sendStreamRequest
+    .mockImplementationOnce(streamCode(plan))
+    .mockResolvedValueOnce(undefined)
+    .mockResolvedValueOnce(undefined)
+    .mockResolvedValueOnce(undefined)
+    .mockImplementationOnce(streamCode('function renderScene(ctx){ctx.fill()}'))
+  renderStudio()
+  await user.type(screen.getByRole('textbox'), 'Sun')
+  const effort = screen.getByRole('combobox', { name: 'Reasoning level' })
+  await user.click(effort)
+  await user.click(await screen.findByRole('option', { name: 'High' }))
+  await user.click(screen.getByRole('button', { name: 'Generate preview' }))
+  for (const i of [1, 2, 3]) {
+    const [, , stop] = playgroundApi.sendStreamRequest.mock.calls[i]
+    await act(async () => stop({ finishReason: 'length' }))
+  }
+  expect(playgroundApi.sendStreamRequest).toHaveBeenCalledTimes(4)
+  const error = await screen.findByRole('alert')
+  expect(error).toHaveTextContent('output limit')
+  expect(error).not.toHaveTextContent('Try a lower reasoning level')
+  expect(error).toHaveTextContent('Both automatic retries have been used')
+  expect(error).toHaveTextContent('Completed files are kept in this tab')
+  await user.click(screen.getByRole('button', { name: /Retry from .*01\.js/ }))
+  await screen.findByRole('group', { name: 'Video player' })
+  expect(playgroundApi.sendStreamRequest).toHaveBeenCalledTimes(5)
+  const [retry] = playgroundApi.sendStreamRequest.mock.calls[4]
+  expect(retry.reasoning_effort).toBe('low')
+  expect(retry.messages.at(-1).content).toContain('scenes/01.js')
+  expect(effort).toHaveTextContent('High')
+})
+
+it('uses one stable hour-long Claude cache prefix across long scene requests and continuations', async () => {
+  const user = userEvent.setup()
+  const plan =
+    '// video-spec: {"width":960,"height":540,"durationSeconds":6,"fps":24,"audio":true,"scenes":[{"start":0,"title":"Dawn"},{"start":2,"title":"Noon"},{"start":4,"title":"Night"}]}\nfunction createShared(){return {sky:"gold"}}'
+  playgroundApi.getUserModels.mockResolvedValue([
+    { label: 'claude-opus-5-6', value: 'claude-opus-5-6' },
+  ])
+  playgroundApi.sendStreamRequest
+    .mockImplementationOnce(streamCode(plan))
+    .mockResolvedValueOnce(undefined)
+    .mockImplementationOnce(streamCode('ctx.fill()}'))
+    .mockImplementationOnce(
+      streamCode('function renderScene(ctx){ctx.stroke()}')
+    )
+    .mockImplementationOnce(streamCode('function renderScene(ctx){ctx.fill()}'))
+    .mockImplementationOnce(streamCode('function composeAudio(note){}'))
+  renderStudio()
+  await user.type(screen.getByRole('textbox'), 'Sun')
+  await user.click(screen.getByRole('combobox', { name: 'Reasoning level' }))
+  await user.click(await screen.findByRole('option', { name: 'High' }))
+  await user.click(screen.getByRole('button', { name: 'Generate preview' }))
+  await screen.findByText('scenes/01.js')
+  const [, write, finish] = playgroundApi.sendStreamRequest.mock.calls[1]
+  await act(async () => {
+    write('content', 'function renderScene(ctx){\n  ctx.fill')
+    finish({ finishReason: 'length' })
+  })
+  await screen.findByRole('group', { name: 'Video player' })
+  const calls = playgroundApi.sendStreamRequest.mock.calls.map(([payload]) =>
+    buildMessagesPayload(payload)
+  )
+  expect(calls).toHaveLength(6)
+  expect(JSON.stringify([calls[0], calls[5]])).not.toContain('cache_control')
+  const scenes = calls.slice(1, 5)
+  const prefix = scenes[0].messages.slice(0, 2)
+  expect(prefix).toEqual([
+    { role: 'user', content: 'Sun' },
+    {
+      role: 'assistant',
+      content: [
+        {
+          type: 'text',
+          text: expect.stringContaining('function createShared'),
+          cache_control: { type: 'ephemeral', ttl: '1h' },
+        },
+      ],
+    },
+  ])
+  for (const scene of scenes) {
+    expect(scene.system).toBe(scenes[0].system)
+    expect(scene.messages.slice(0, 2)).toEqual(prefix)
+    expect(JSON.stringify(scene.messages.slice(2))).not.toContain(
+      'cache_control'
+    )
+  }
+  expect(scenes[0].messages[2].content).toContain('scenes/01.js')
+  expect(scenes[3].messages[2].content).toContain('scenes/03.js')
+})
+
+it('keeps finished files when Claude runs out of output before writing code and the user lowers effort', async () => {
+  const user = userEvent.setup()
+  playgroundApi.getUserModels.mockResolvedValue([
+    { label: 'claude-opus-5-6', value: 'claude-opus-5-6' },
+  ])
+  const plan =
+    '// video-spec: {"width":960,"height":540,"durationSeconds":6,"fps":24,"audio":false,"scenes":[{"start":0,"title":"Dawn"},{"start":3,"title":"Noon"}]}'
+  playgroundApi.sendStreamRequest
+    .mockImplementationOnce(streamCode(plan))
+    .mockImplementationOnce(streamCode('function renderScene(ctx){ctx.fill()}'))
+    .mockResolvedValueOnce(undefined)
+    .mockImplementationOnce(
+      streamCode('function renderScene(ctx){ctx.stroke()}')
+    )
+  renderStudio()
+  await user.type(screen.getByRole('textbox'), 'Sun')
+  const effort = screen.getByRole('combobox', { name: 'Reasoning level' })
+  await user.click(effort)
+  await user.click(await screen.findByRole('option', { name: 'High' }))
+  await user.click(
+    screen.getByRole('checkbox', { name: /Auto-recover failed files/ })
+  )
+  await user.click(screen.getByRole('button', { name: 'Generate preview' }))
+  await screen.findByText('scenes/02.js')
+  const [request, , complete] = playgroundApi.sendStreamRequest.mock.calls[2]
+  await act(async () =>
+    complete({ finishReason: 'length', requestId: 'req-limit' })
+  )
+  expect(playgroundApi.sendStreamRequest).toHaveBeenCalledTimes(3)
+  expect(request).toMatchObject({
+    max_tokens: 16384,
+    reasoning_effort: 'high',
+  })
+  expect(streamProtocol).toHaveBeenCalledWith('messages')
+  expect(buildMessagesPayload(request).messages[1].content).toEqual([
+    {
+      type: 'text',
+      text: expect.stringContaining('// video-spec:'),
+      cache_control: { type: 'ephemeral' },
+    },
+  ])
+  const error = await screen.findByRole('alert')
+  expect(error).toHaveTextContent('without returning new code')
+  expect(error).toHaveTextContent('req-limit')
+  await user.click(effort)
+  await user.click(await screen.findByRole('option', { name: 'Low' }))
+  await user.click(screen.getByRole('button', { name: /Retry from .*02\.js/ }))
+  expect(
+    await screen.findByRole('group', { name: 'Video player' })
+  ).toBeVisible()
+  expect(playgroundApi.sendStreamRequest).toHaveBeenCalledTimes(4)
+  const [retry] = playgroundApi.sendStreamRequest.mock.calls[3]
+  expect(retry.reasoning_effort).toBe('low')
+  expect(retry.messages.at(-1).content).toContain('scenes/02.js')
+})
+
+it('does not append a continuation to an already full context window', async () => {
+  const user = userEvent.setup()
+  playgroundApi.sendStreamRequest.mockResolvedValueOnce(undefined)
+  renderStudio()
+  await user.type(screen.getByRole('textbox'), 'Sun')
+  await user.click(screen.getByRole('button', { name: 'Generate preview' }))
+  const [, update, complete] = playgroundApi.sendStreamRequest.mock.calls[0]
+  await act(async () => {
+    update('content', '// video-spec: {')
+    complete({ finishReason: 'model_context_window_exceeded' })
+  })
+  expect(await screen.findByRole('alert')).toHaveTextContent('context window')
+  expect(playgroundApi.sendStreamRequest).toHaveBeenCalledOnce()
+})
+
 it('resumes a truncated fourth scene and writes the score without repeating the finished files', async () => {
   const user = userEvent.setup()
   playgroundApi.getUserModels.mockResolvedValue([
@@ -1340,6 +1658,7 @@ it('resumes a truncated fourth scene and writes the score without repeating the 
   await screen.findByText('scenes/04.js')
   const [request, write, finish] = playgroundApi.sendStreamRequest.mock.calls[4]
   expect(request.max_tokens).toBe(32768)
+  expect(JSON.stringify(request)).not.toContain('cache_control')
   await act(async () => {
     write('reasoning', 'private thought')
     write('content', partial)
@@ -2316,7 +2635,7 @@ it.each(['Retry', 'Repair scene (1 model request)'])(
     for (const code of [
       plan,
       'function renderScene(ctx){}',
-      'function renderScene(ctx){throw Error()}',
+      'function renderScene(ctx){\nmissing()\n}',
     ]) {
       playgroundApi.sendStreamRequest.mockImplementationOnce(streamCode(code))
     }
@@ -2327,7 +2646,9 @@ it.each(['Retry', 'Repair scene (1 model request)'])(
     const frame = screen.getByTitle(
       'Animated storyboard preview'
     ) as HTMLIFrameElement
-    for (const type of ['ready', 'preview-ready', 'preview-error']) {
+    if (!frame.contentWindow) throw new Error('Sandbox did not mount')
+    const post = vi.spyOn(frame.contentWindow, 'postMessage')
+    for (const type of ['ready', 'preview-error']) {
       fireEvent(
         window,
         new MessageEvent('message', {
@@ -2339,14 +2660,27 @@ it.each(['Retry', 'Repair scene (1 model request)'])(
             compileId: 1,
             reason: 'frame-failed',
             errorType: 'ReferenceError',
+            line: 2,
+            message: 'untrusted stack text',
             time: 2.25,
           },
         })
       )
     }
+    expect(post).toHaveBeenCalledWith(
+      expect.objectContaining({ checkTimes: [0, 1, 47 / 24, 2, 4, 143 / 24] }),
+      '*'
+    )
     const error = screen.getByRole('alert')
-    expect(error).toHaveTextContent('scenes/02.js')
+    expect(error).toHaveTextContent('scenes/02.js:2')
     expect(error).toHaveTextContent('Sun')
+    await user.click(
+      screen.getByRole('button', { name: 'Show generated code' })
+    )
+    expect(
+      screen.getByRole('combobox', { name: 'Source file' })
+    ).toHaveTextContent('scenes/02.js')
+    await user.click(screen.getByRole('button', { name: 'Back to preview' }))
     expect(error).not.toHaveTextContent('simpler prompt')
     expect(
       screen.getByRole('button', { name: 'Repair scene (1 model request)' })
@@ -2362,6 +2696,9 @@ it.each(['Retry', 'Repair scene (1 model request)'])(
         playgroundApi.sendStreamRequest.mock.calls[3][0].messages.at(-1).content
       expect(prompt).toContain('scenes/02.js')
       expect(prompt).toContain('ReferenceError')
+      expect(prompt).toContain('scenes/02.js:2')
+      expect(prompt).toContain('0.25s')
+      expect(prompt).not.toContain('untrusted stack text')
       expect(prompt).toContain('2.25s')
       expect(screen.queryByRole('alert')).not.toBeInTheDocument()
       return

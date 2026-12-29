@@ -143,11 +143,15 @@ func BackfillAffiliateRelation(ctx context.Context, input AffiliateBackfillReque
 		// Include refunded orders when locating the first paid top-up, so a later
 		// successful order can never be misclassified as the user's first one.
 		var firstTopUp TopUp
-		if err := tx.Where("user_id = ? AND amount > 0 AND status IN ?", invitee.Id, []string{common.TopUpStatusSuccess, TopUpStatusRefundPending, TopUpStatusRefundConfirmed, TopUpStatusRefunded}).Order("complete_time, id").Limit(1).Find(&firstTopUp).Error; err != nil {
+		if err := tx.Where("user_id = ? AND (amount > 0 OR credit_quota > 0) AND status IN ?", invitee.Id, []string{common.TopUpStatusSuccess, TopUpStatusRefundPending, TopUpStatusRefundConfirmed, TopUpStatusRefunded}).Order("complete_time, id").Limit(1).Find(&firstTopUp).Error; err != nil {
 			return err
 		}
 		if firstTopUp.Id > 0 && firstTopUp.Status == common.TopUpStatusSuccess {
-			quota := calculateInviteRechargeRebateQuota(calculateTopUpCreditedQuota(firstTopUp.PaymentProvider, firstTopUp.Amount, firstTopUp.Money))
+			credited, err := firstTopUp.creditedQuota()
+			if err != nil {
+				return err
+			}
+			quota := calculateInviteRechargeRebateQuota(credited)
 			if quota > 0 {
 				// Existing legacy first-top-up entries may use a different event key.
 				var paid int64

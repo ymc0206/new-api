@@ -38,6 +38,7 @@ func cacheControlForWebPath(requestPath string) string {
 
 func Cache() func(c *gin.Context) {
 	return func(c *gin.Context) {
+		// HTML must not outlive the deployment that supplied its chunks.
 		cacheControl := cacheControlForWebPath(c.Request.URL.Path)
 		c.Header("Cache-Control", cacheControl)
 		if cacheControl == noStoreCacheControl {

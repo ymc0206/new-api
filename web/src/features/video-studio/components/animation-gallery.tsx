@@ -144,7 +144,7 @@ function AnimationCover({
 
 function GalleryHoverRenderer({ program }: { program: AnimationProgram }) {
   const { t } = useTranslation()
-  const player = useVideoPreview(program, false, true)
+  const player = useVideoPreview(program, false, 'hover')
   return (
     <iframe
       aria-hidden='true'

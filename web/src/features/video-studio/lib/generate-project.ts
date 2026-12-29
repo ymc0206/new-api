@@ -16,7 +16,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { ChatCompletionRequest } from '../../playground/types'
+
+import type { PlaygroundProtocol } from '../../playground/hooks/use-stream-request'
+import type {
+  ChatCompletionMessage,
+  ChatCompletionRequest,
+} from '../../playground/types'
 import {
   parseAnimationCode,
   parseAnimationModule,
@@ -33,7 +38,11 @@ import {
   scenePrompt,
   SCORE_SYSTEM_PROMPT,
 } from './animation-prompts'
-import { FileRecovery, type RecoveryProgress } from './file-recovery'
+import {
+  FileRecovery,
+  hasAnimationSource,
+  type RecoveryProgress,
+} from './file-recovery'
 import { reviewScene } from './review-scene'
 import { applyStoryboardTiming } from './storyboard'
 
@@ -42,15 +51,23 @@ export interface ProjectRequest extends Omit<
   'messages'
 > {
   instruction: string
+  protocol?: PlaygroundProtocol
+  cacheScenePrefix?: boolean
   previous?: AnimationWork
   reviewIndex?: number
-  repairScene?: { index: number; time: number; errorType: string }
+  repairScene?: {
+    index: number
+    time: number
+    errorType: string
+    line?: number
+  }
 }
 
 // Only syntactically complete files are reusable. The current stream can
 // still fail after delivering a partial (or even apparently complete) file.
 export interface ProjectCheckpoint {
   useModelDefaults?: boolean
+  loweredFrom?: string
   plan?: { spec: AnimationSpec; shared: string }
   scenes: string[]
   correction?: { filename: string; code: string; reason: string }
@@ -67,8 +84,15 @@ export async function generateProject(
   signal: AbortSignal = new AbortController().signal,
   onRecovery?: (progress: RecoveryProgress) => void
 ): Promise<AnimationProgram> {
-  const { instruction, previous, repairScene, reviewIndex, ...options } =
-    request
+  const {
+    instruction,
+    protocol,
+    previous,
+    repairScene,
+    reviewIndex,
+    cacheScenePrefix,
+    ...options
+  } = request
   if (previous && reviewIndex !== undefined) {
     return reviewScene(previous, reviewIndex, options, writeFile, signal)
   }
@@ -99,7 +123,13 @@ export async function generateProject(
   // separate, explicitly confirmed request limits.
   const recovery = new FileRecovery(
     signal,
-    repairScene ? undefined : onRecovery
+    repairScene ? undefined : onRecovery,
+    checkpoint.useModelDefaults ? undefined : protocol,
+    !!onRecovery &&
+      !repairScene &&
+      !checkpoint.useModelDefaults &&
+      !!checkpoint.loweredFrom &&
+      checkpoint.loweredFrom === options.reasoning_effort
   )
   const writeProjectFile = async <T>(
     messages: ChatCompletionRequest['messages'],
@@ -109,7 +139,7 @@ export async function generateProject(
     const filename = draft?.filename ?? 'shared.js'
     const correction = checkpoint.correction
     if (correction?.filename === filename) {
-      if (correction.code.trim()) {
+      if (hasAnimationSource(correction.code)) {
         messages.push({ role: 'assistant', content: correction.code })
       }
       messages.push({
@@ -136,6 +166,24 @@ export async function generateProject(
     ? `Original brief: ${previous.prompt}\nRevision: ${instruction}`
     : instruction
   const context = projectHeader(spec, shared)
+  // Keep shot-specific instructions after the shared.js breakpoint. An hour
+  // write costs twice the base input price, so use it only when at least two
+  // more shots can reuse the prefix and thinking may exceed five minutes.
+  let sceneContext: ChatCompletionMessage['content'] = context
+  if (cacheScenePrefix && !repairScene && spec.scenes.length > 1) {
+    const useHourCache =
+      spec.scenes.length >= 3 &&
+      ['high', 'xhigh', 'max'].includes(options.reasoning_effort ?? '')
+    sceneContext = [
+      {
+        type: 'text',
+        text: context,
+        cache_control: useHourCache
+          ? { type: 'ephemeral', ttl: '1h' }
+          : { type: 'ephemeral' },
+      },
+    ]
+  }
   // Each call receives the same plan, and at most one previous scene. Never
   // grow the conversation with the completed files of the current project.
   const writeModule = async (
@@ -146,9 +194,17 @@ export async function generateProject(
     const composing = index === undefined
     const prior = composing ? old?.files?.audio : old?.files?.scenes[index]
     const revision = prior ? `\nPrevious version of this file:\n${prior}` : ''
-    const repair = repairScene
-      ? `\nThe previous version failed with ${repairScene.errorType} at film time ${repairScene.time}s. Return the complete corrected scene file only. Preserve the visual design and timing. Check variable scope: if using an index inside a for-of loop, declare it with for (const [i, item] of items.entries()). Use only defined shared helpers and deterministic values instead of Math.random().`
-      : ''
+    let repair = ''
+    if (repairScene) {
+      const start = spec.scenes[repairScene.index].start
+      const end =
+        spec.scenes[repairScene.index + 1]?.start ?? spec.durationSeconds
+      const location = repairScene.line
+        ? `${filename}:${repairScene.line}`
+        : filename
+      repair = `\nThe previous version failed with ${repairScene.errorType} at ${location}, film time ${repairScene.time}s (localTime ${Number((repairScene.time - start).toFixed(4))}s, scene ${start}–${end}s).
+Trace that frame through the previous code and the exact createShared() return value. Check method names, argument and return types, array bounds, variable scope and the renderer's ctx API. Fix the cause in this file. Do not suppress exceptions or skip drawing. Preserve design and timing. Return the complete corrected scene only.`
+    }
     return writeProjectFile(
       [
         {
@@ -156,7 +212,7 @@ export async function generateProject(
           content: composing ? SCORE_SYSTEM_PROMPT : scenePrompt(spec),
         },
         { role: 'user', content: brief },
-        { role: 'assistant', content: context },
+        { role: 'assistant', content: composing ? context : sceneContext },
         {
           role: 'user',
           content: `Write ${filename} for ${target}.${revision}${repair}`,

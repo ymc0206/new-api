@@ -378,6 +378,55 @@ describe('modular animation projects', () => {
     expect(parseAnimationModule(source, 'renderScene')).toBe(first)
   })
 
+  it.each([
+    'export default function(ctx,t,w,h){ctx.fillRect(t,0,w,h)}',
+    'export default (ctx,t,w,h) => ctx.fillRect(t,0,w,h)',
+    'function args(ctx,t,w,h){ctx.fillRect(t,0,w,h)}; export default args',
+    'function paint(ctx,t,w,h){ctx.fillRect(t,0,w,h)}; export {paint as renderScene}',
+    'const paint = (ctx,t,w,h) => ctx.fillRect(t,0,w,h); export default paint',
+    'function renderFrame(ctx,t,w,h){ctx.fillRect(t,0,w,h)}',
+  ])(
+    'links an unambiguous scene entry through a gallery round trip: %s',
+    async (source) => {
+      const files = [plan, source, last, audio]
+      const program = await generateProject(
+        request,
+        async () => files.shift() ?? ''
+      )
+      const project = animationProject(program)
+      expect(
+        animationProgramFromProject({
+          prompt: 'Sunrise',
+          files: project.sources,
+        })
+      ).toEqual(program)
+      const ctx = { fillRect: vi.fn() }
+      // Only run the fixed fixtures above, through the same linker as the worker.
+      const draw = new Function(
+        `${[...project.worker].join('\n')}\nreturn renderFrame`
+      )()
+      draw(ctx, 1, 960, 540)
+      expect(ctx.fillRect).toHaveBeenCalledWith(1, 0, 960, 540)
+    }
+  )
+
+  it.each([
+    'export default async function(ctx,t,w,h){}',
+    'export default function* draw(ctx,t,w,h){}',
+    'const draw = 42; export {draw as renderScene}',
+    'function renderFrame(ctx,t,w,h){}; function createShared(){}',
+    'function renderFrame(ctx,t,w,h,a,b,c,d){}',
+    'function helper(ctx,t,w,h){}',
+    'function outer(){function renderScene(){}}',
+    'export { renderScene } from "./elsewhere.js"',
+    'function renderFrame(ctx,t,w,h){}; const renderScene = false',
+  ])(
+    'does not guess a scene from an unsafe or ambiguous entry: %s',
+    (source) => {
+      expect(() => parseAnimationModule(source, 'renderScene')).toThrow()
+    }
+  )
+
   it('rejects ambiguous files, imports and missing synchronous entry points', () => {
     expect(() =>
       parseAnimationModule(
@@ -700,5 +749,33 @@ describe('modular animation projects', () => {
       ).rejects.toThrow()
       expect(files).toEqual([last, audio])
     }
+  )
+})
+
+it('corrects smooth calls in GLSL only, leaving JavaScript helpers and macros intact', () => {
+  const source = [
+    'function renderScene(ctx,t,w,h,shared){',
+    'const v = shared.smooth(0,1,t)',
+    'const frag = shared.glsl + `void main(){float v=smooth(0.,1.,t);}`',
+    'const other = `#define smooth(x) x\\nvoid main(){float a=smooth(1.);}`',
+    '}',
+  ].join('\n')
+  expect(parseAnimationModule(source, 'renderScene')).toBe(
+    source.replace('v=smooth(', 'v=smoothstep(')
+  )
+})
+
+it('matches a GLSL vector declaration to its constructor without changing scalar expressions', () => {
+  const source = [
+    'function renderScene(){',
+    'const frag = `void main(){',
+    '  float sway=vec2(sin(t*.7)*.03,cos(t*.55)*.025);',
+    '  float x=vec2(1.,2.).x;',
+    '  float f=vec3(1.)[0];',
+    '}`',
+    '}',
+  ].join('\n')
+  expect(parseAnimationModule(source, 'renderScene')).toBe(
+    source.replace('float sway', 'vec2 sway')
   )
 })

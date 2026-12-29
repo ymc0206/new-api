@@ -843,9 +843,9 @@ it('defers new preview requests during scrolling and preserves an already visibl
   }
 })
 
-it('shows the newest 20 cards across groups, using tab order only for tied times', async () => {
+it('groups the latest 20 cards in All by tab order, newest first within each group', async () => {
   const history = Array.from({ length: 27 }, (_, index) => ({
-    ...historyTask(index, index % 2 ? 'premium' : 'standard'),
+    ...historyTask(index, index % 2 ? 'standard' : 'premium'),
     created_at: 1791613858 + Math.floor(index / 2) * 60,
   }))
   vi.spyOn(api, 'get').mockResolvedValue({
@@ -853,7 +853,7 @@ it('shows the newest 20 cards across groups, using tab order only for tied times
       success: true,
       data: {
         history,
-        group_order: ['premium', 'standard'],
+        group_order: ['standard', 'premium'],
       },
     },
   })
@@ -871,15 +871,15 @@ it('shows the newest 20 cards across groups, using tab order only for tied times
       screen.getAllByLabelText(/^Model: /).map((el) => el.textContent)
     ).toEqual(
       [
-        26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9,
-        8, 7,
+        25, 23, 21, 19, 17, 15, 13, 11, 9, 7, 26, 24, 22, 20, 18, 16, 14, 12,
+        10, 8,
       ].map((index) => `model-${index}`)
     )
     expect(screen.getByRole('tab', { name: 'All' })).toHaveTextContent('20')
     expect(
       screen.getAllByRole('tab').map((tab) => tab.getAttribute('aria-label'))
-    ).toEqual(['All', 'premium', 'standard'])
-    await userEvent.setup().click(screen.getByRole('tab', { name: 'standard' }))
+    ).toEqual(['All', 'standard', 'premium'])
+    await userEvent.setup().click(screen.getByRole('tab', { name: 'premium' }))
     expect(screen.getAllByLabelText(/^Model: /)).toHaveLength(14)
     expect(screen.getByLabelText('Model: model-0')).toBeVisible()
   } finally {
