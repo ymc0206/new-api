@@ -109,7 +109,7 @@ func TestPancakeOrderLookupRetry(t *testing.T) {
 		_ = model.PurgeSubscriptionPlanCache()
 	})
 	db := setupModelListControllerTestDB(t)
-	require.NoError(t, db.AutoMigrate(&model.TopUp{}, &model.Log{}, &model.SubscriptionPlan{}, &model.SubscriptionOrder{}, &model.UserSubscription{}))
+	require.NoError(t, db.AutoMigrate(&model.TopUp{}, &model.Log{}, &model.AffiliateReward{}, &model.Redemption{}, &model.BillingTransaction{}, &model.SubscriptionPlan{}, &model.SubscriptionOrder{}, &model.UserSubscription{}))
 	user := model.User{Username: "pancake-retry", Quota: 7}
 	require.NoError(t, db.Create(&user).Error)
 	plan := model.SubscriptionPlan{Title: "Pancake", PriceAmount: 2, Enabled: true, DurationUnit: "day", DurationValue: 1, TotalAmount: 5000}

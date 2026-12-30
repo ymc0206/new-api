@@ -353,7 +353,7 @@ func TestTokenTopUpSettlement(t *testing.T) {
 	common.QuotaPerUnit = 500000
 	operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeTokens
 	db := setupModelListControllerTestDB(t)
-	require.NoError(t, db.AutoMigrate(&model.TopUp{}, &model.Log{}))
+	require.NoError(t, db.AutoMigrate(&model.TopUp{}, &model.Log{}, &model.AffiliateReward{}, &model.Redemption{}, &model.BillingTransaction{}))
 	user := model.User{Username: "token-topup", Group: "default", Quota: 7}
 	require.NoError(t, db.Create(&user).Error)
 	submit := func(amount int64) *httptest.ResponseRecorder {
@@ -437,7 +437,7 @@ func TestStripeCheckoutQuote(t *testing.T) {
 	operation_setting.GetPaymentSetting().AmountDiscount = map[int]float64{100: 0.9, 200: 0.9, 1500000: 0.8}
 	require.NoError(t, common.UpdateTopupGroupRatioByJSONString(`{"default":1,"vip":1.5}`))
 	db := setupModelListControllerTestDB(t)
-	require.NoError(t, db.AutoMigrate(&model.TopUp{}, &model.Log{}))
+	require.NoError(t, db.AutoMigrate(&model.TopUp{}, &model.Log{}, &model.AffiliateReward{}, &model.Redemption{}, &model.BillingTransaction{}))
 	user := model.User{Username: "stripe-checkout", Group: "default", Quota: 7, AffCode: "new"}
 	require.NoError(t, db.Create(&user).Error)
 
